@@ -1,0 +1,42 @@
+index_ticker,price_ticker,note
+FB,META,renamed 2022-06 (FB is now an unrelated ETF)
+ANTM,ELV,renamed 2022-06
+ABC,COR,renamed 2023-08
+BLL,BALL,renamed 2022-05
+PKI,RVTY,renamed 2023-05
+COG,CTRA,renamed 2021-10
+WLTW,WTW,renamed 2022-01
+HFC,DINO,renamed 2022-03
+NLOK,GEN,renamed 2022-11
+SYMC,GEN,renamed NLOK 2019-11 then GEN
+RE,EG,renamed 2023-07
+FLT,CPAY,renamed 2024-03
+PEAK,DOC,renamed 2024-03
+HCP,DOC,renamed PEAK 2019-11 then DOC
+FBHS,FBIN,renamed 2022-12
+TMK,GL,renamed 2019-08
+JEC,J,renamed 2019-12
+HRS,LHX,renamed 2019-07
+BBT,TFC,renamed 2019-12
+CTL,LUMN,renamed 2020-09
+UTX,RTX,renamed 2020-04
+DWDP,DD,renamed 2019-06
+CBG,CBRE,renamed 2018-03
+SQ,XYZ,renamed 2025-01
+ADS,BFH,renamed 2022-03
+KORS,CPRI,renamed 2018-12
+ARNC,HWM,renamed 2020-04
+LUK,JEF,renamed 2018-05
+DPS,KDP,renamed 2018-07
+WYN,TNL,renamed WYND 2018-06 then TNL
+PCLN,BKNG,renamed 2018-02
+HCN,WELL,renamed 2018-02
+MYL,VTRS,renamed 2020-11
+BHGE,BKR,renamed 2019-10
+DISCA,WBD,renamed 2022-04
+GPS,GAP,renamed 2024-08
+BK,BNY,renamed 2026 (verified on Yahoo)
+MMC,MRSH,renamed 2026 (verified on Yahoo)
+LB,BBWI,renamed 2021-08 (verified on Yahoo)
+SATS,ECHO,renamed 2026 (verified on Yahoo)
+CDAY,DAY,renamed 2024-02

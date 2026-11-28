@@ -1,0 +1,206 @@
+ticker,reason
+AIV,price below min
+ANSS,no prices
+APC,no prices
+ARNC,short history
+BHF,short history
+CBS,no prices
+CMG,price below min
+COTY,price below min
+EQR,no prices
+F,price below min
+FOX,no prices
+FOXA,no prices
+FRC,no prices
+FTV,short history
+INFO,no prices
+IR,short history
+KLAC,price below min
+LW,short history
+MAT,price below min
+NFX,no prices
+NVDA,price below min
+STI,no prices
+UA,short history
+WRK,no prices
+GOOG,same company as GOOGL
+DISCK,same company as DISCA
+NWS,same company as NWSA
+ABC,illiquid
+ADS,illiquid
+AEE,illiquid
+AES,illiquid
+AIZ,illiquid
+AJG,illiquid
+AKAM,illiquid
+ALB,illiquid
+ALK,illiquid
+ALLE,illiquid
+AME,illiquid
+AMG,illiquid
+AMP,illiquid
+AOS,illiquid
+APH,illiquid
+ARE,illiquid
+AVB,illiquid
+AVY,illiquid
+AWK,illiquid
+BEN,illiquid
+BF.B,illiquid
+BR,illiquid
+BWA,illiquid
+BXP,illiquid
+CBOE,illiquid
+CBRE,illiquid
+CDNS,illiquid
+CERN,illiquid
+CHD,illiquid
+CHRW,illiquid
+CINF,illiquid
+CMS,illiquid
+CNP,illiquid
+COO,illiquid
+CPB,illiquid
+CPRT,illiquid
+CTAS,illiquid
+DFS,illiquid
+DGX,illiquid
+DISCA,illiquid
+DISH,illiquid
+DOV,illiquid
+DRE,illiquid
+DTE,illiquid
+DVA,illiquid
+EMN,illiquid
+ES,illiquid
+ESS,illiquid
+ETR,illiquid
+EVRG,illiquid
+EXPD,illiquid
+EXR,illiquid
+FBHS,illiquid
+FFIV,illiquid
+FL,illiquid
+FLIR,illiquid
+FLR,illiquid
+FLS,illiquid
+FLT,illiquid
+FMC,illiquid
+FRT,illiquid
+FTI,illiquid
+GPC,illiquid
+GPN,illiquid
+GPS,illiquid
+GRMN,illiquid
+GT,illiquid
+HAS,illiquid
+HBI,illiquid
+HCP,illiquid
+HFC,illiquid
+HIG,illiquid
+HII,illiquid
+HOG,illiquid
+HOLX,illiquid
+HP,illiquid
+HRB,illiquid
+HRL,illiquid
+HSIC,illiquid
+HST,illiquid
+HSY,illiquid
+IDXX,illiquid
+IFF,illiquid
+INCY,illiquid
+IPG,illiquid
+IPGP,illiquid
+IRM,illiquid
+IT,illiquid
+IVZ,illiquid
+JBHT,illiquid
+JEC,illiquid
+JEF,illiquid
+JKHY,illiquid
+JNPR,illiquid
+KEYS,illiquid
+KIM,illiquid
+KMX,illiquid
+KSU,illiquid
+L,illiquid
+LEG,illiquid
+LH,illiquid
+LKQ,illiquid
+LNC,illiquid
+LNT,illiquid
+MAA,illiquid
+MAC,illiquid
+MAS,illiquid
+MOS,illiquid
+MSCI,illiquid
+MSI,illiquid
+MTB,illiquid
+MTD,illiquid
+NBL,illiquid
+NCLH,illiquid
+NDAQ,illiquid
+NI,illiquid
+NKTR,illiquid
+NLSN,illiquid
+NOV,illiquid
+NTRS,illiquid
+NWSA,illiquid
+O,illiquid
+OKE,illiquid
+PBCT,illiquid
+PCAR,illiquid
+PFG,illiquid
+PKG,illiquid
+PKI,illiquid
+PNR,illiquid
+PNW,illiquid
+PRGO,illiquid
+PVH,illiquid
+PWR,illiquid
+QRVO,illiquid
+RE,illiquid
+REG,illiquid
+RHI,illiquid
+RJF,illiquid
+RMD,illiquid
+ROL,illiquid
+ROP,illiquid
+RSG,illiquid
+SBAC,illiquid
+SEE,illiquid
+SJM,illiquid
+SLG,illiquid
+SNA,illiquid
+SNPS,illiquid
+TAP,illiquid
+TMK,illiquid
+TPR,illiquid
+TRIP,illiquid
+TSCO,illiquid
+TSS,illiquid
+TXT,illiquid
+UAA,illiquid
+UDR,illiquid
+UHS,illiquid
+UNM,illiquid
+VAR,illiquid
+VIAB,illiquid
+VNO,illiquid
+VRSK,illiquid
+VRSN,illiquid
+VTR,illiquid
+WAT,illiquid
+WEC,illiquid
+WELL,illiquid
+WHR,illiquid
+WLTW,illiquid
+WU,illiquid
+WY,illiquid
+XEC,illiquid
+XRAY,illiquid
+XRX,illiquid
+XYL,illiquid
+ZBH,illiquid
+ZION,illiquid

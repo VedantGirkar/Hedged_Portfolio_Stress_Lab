@@ -1,0 +1,18 @@
+data/prices/
+data/*.parquet
+data/coverage.csv
+data/tiingo_missing.txt
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+data/download.log
+# downloaded or generated (data.py, options.py, stress.py rebuild them)
+data/chains/
+data/stress/
+# local tooling
+.DS_Store
+.idea/
+.claude/
+CLAUDE.md
+graphify-out/

@@ -1,0 +1,154 @@
+# Every project parameter lives here (PLAN.md §16). Add keys when a phase needs them.
+
+seed = 42
+
+[dates]
+start = "2018-01-02"          # backtest start
+stock_history_start = "2013-01-01"  # lookbacks for stocks
+etf_history_start = "1998-01-01"    # pre-sample stress replays (2000, 2008, ...)
+
+[data]
+# Indices, vol indices and ETFs, all from Yahoo
+yahoo_extra = [
+  "SPY", "^VIX", "^VXN", "^VXD", "^VIX3M",
+  "XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY", "XLC", "XLRE",
+  "IYZ", "IYR", "VNQ",
+  "SOXX", "DX-Y.NYB",         # stress factors: semiconductors (2001+), US dollar index
+]
+risk_free_series = "DGS3MO"   # FRED 3M T-bill, percent
+rates_series = "DGS10"        # FRED 10-year Treasury yield, percent: the stress rates factor
+yahoo_batch = 40              # tickers per yfinance call
+yahoo_pause_s = 3             # pause between batches (Yahoo throttles)
+tiingo_pause_s = 75           # free tier: 50 requests/hour
+
+[universe]
+size = 100                 # names per yearly universe
+liquidity_top = 300        # eligibility: top N by avg dollar volume
+dollar_vol_days = 60
+min_history_years = 3
+min_price = 10.0
+max_stale_days = 7         # last price older than this before the selection date -> excluded
+window = 252               # momentum / vol / clustering lookback (trading days)
+skip = 21                  # 12-1 momentum skips the last month
+core_size = 10
+core_max_per_sector = 2
+
+[capital]
+total = 1_000_000
+reserve = 0.05             # hedge reserve share of total value, held as cash earning the T-bill rate (PLAN.md §1)
+
+[costs]
+slippage_bps = 5
+slippage_bps_stress = 10   # when VIX on the fill day is above stress_vix
+stress_vix = 30
+min_trade = 0.005          # skip weight changes smaller than this (full exits always trade)
+
+[portfolio]
+optimiser = "risk_parity"  # main variant; compared with equal_weight, inverse_vol, min_variance, hrp
+target_holdings = 20       # grows from the core 10
+adds_per_month = 2
+swap_margin = 0.20         # standby score percentile must beat the holding's by this
+max_swaps = 3              # per month
+max_weight = 0.15          # caps are on total value (stocks + reserve)
+min_weight = 0.01          # below this the name gets no weight
+max_sector = 0.30
+turnover = 0.20            # one-way per monthly rebalance, swaps included; index exits, adds and cap trims are exempt
+cov_window = 252
+winsor = 0.01              # returns clipped at 1% / 99% before Ledoit-Wolf
+
+[risk]
+var_window = 252
+ewma = 0.94
+random_portfolios = 2000
+
+[triggers]
+# PLAN.md §5 and §16. Signals are read on the decision day's close, actions fill the next day.
+port_3d = -0.05            # portfolio 3-day return -> emergency rebalance (+ SPY put spread in Full strategy)
+drawdown = -0.10           # from the variant's own peak -> emergency rebalance + move derisk of equity to cash
+vix = 30                   # VIX close above this -> tighten caps (+ SPY put spread in Full strategy)
+rv_ratio = 2.0             # portfolio 20d realised vol above this x its 252d vol (the "1y average") -> tighten caps
+stock_level = false        # stock trims off (2026-11-26): they cost ~2.8 pts CAGR/yr for little drawdown gain;
+                           # protective puts ([hedging]) replace them
+stock_3d = -0.08           # stock 3-day return -> trim toward min_weight
+dma = 50                   # or close below its 50-day average while 20d vol > 252d vol ("rising vol")
+stock_trim = 0.5           # a stock trim sells this share of the weight above min_weight
+cooldown = 5               # trading days between fires: one clock for the portfolio level, one per stock
+derisk = 0.20              # share of the stock sleeve moved to cash on the drawdown trigger
+reentry_vix = 25           # buy back at a monthly rebalance in two halves, only when VIX is below this,
+                           # no portfolio trigger fired in the last cooldown days and caps are not tightened
+emergency_turnover = 0.40  # one-way limit on emergency rebalances
+emergency_window = 63      # "recent vol": covariance window (trading days) for emergency rebalances
+tight_max_weight = 0.10    # caps while VIX / vol trigger is on
+tight_max_sector = 0.25
+
+[options]
+# PLAN.md §7, §16. base = GARCH_i × clip(VIX / GARCH_SPY, vix_clip); ATM = premium × base^power;
+# IV(K) = ATM − skew·x + curv·x², x = ln(K/S) × (35 / days)^tenor_alpha; skew and curv in vol units.
+# Starting values = the rounded 2020–26 DoltHub fit; `uv run options.py` refits and saves data/option_fit.parquet.
+premium_index = 0.86
+power_index = 1.0
+skew_index = 0.9
+curv_index = 0.3
+premium_stock = 0.65
+power_stock = 0.7
+skew_stock = 0.19
+curv_stock = 1.6
+tenor_alpha = 0.3          # skew flattening with expiry (picked on SPY 40–75 DTE puts)
+vix_clip = [0.8, 2.0]
+garch_window = 1000        # daily returns per GARCH(1,1) fit
+horizon = 25               # trading days averaged in the GARCH forecast (~35 calendar days)
+chains_start = "2020-01-01"  # DoltHub chains start here (checked 2026-11-26)
+stock_every = 3            # fetch held names' chains every 3rd month (Jan/Apr/Jul/Oct); SPY every month
+fit_moneyness = [0.75, 1.02]  # puts used for the fit and the error table; out of the money only (in-the-money American
+                              # puts carry an early-exercise premium a European model can't match)
+dolt_pause_s = 0.5         # between DoltHub API calls
+
+[hedging]
+# PLAN.md §1, §6, §16. Puts only. Sizes are on beta-adjusted equity exposure (portfolio beta × stock value).
+base_moneyness = 0.90      # always-on SPY put, bought at each monthly rebalance into the next monthly expiry
+base_ratio = 1.0
+topup_strikes = [0.95, 0.90]   # SPY put spread on a portfolio trigger, expiry after next
+topup_ratio = 0.5
+stock_strikes = [0.95, 0.85]   # single-stock put spread on the full position, next monthly expiry
+stock_min_weight = 0.07    # ... only for holdings at or above this weight
+stock_min_score = 0.25     # ... and at-risk score at or above this (absolute, not a percentile; 1.0 passed 2 of 230
+                           # 7%+ name-months 2018–26: an average of 4 z-scores has a spread of ~0.4)
+stock_budget = 0.01        # single-stock slice of the premium budget, rolling 12 months
+budget = 0.03              # all layers, rolling 12-month premium + costs <= this x total value on the purchase day
+roll_dte = 7               # next monthly expiry = first with more than this many days left; each rebalance sells
+                           # what expires before it (worthless puts are left to expire)
+monetise = 0.10            # long strike this far above spot (in the money) -> sell, rebuy at the layer's moneyness
+reserve_floor = 0.015      # cash below this x total value between rebalances -> no new hedges until the next reset
+beta_window = 252
+commission = 0.65          # per contract
+half_spread = 0.03         # of premium per share, minimum min_spread; half_spread_stress when VIX > costs.stress_vix
+half_spread_stress = 0.06
+min_spread = 0.05
+# Comparison variants switch these on (hedging.VARIANTS); the defaults are the Full strategy.
+sizing = "notional"        # base put size: notional (ratio × exposure ÷ spot), delta, or delta_gamma
+shock = 0.10               # delta_gamma: the fall whose loss the puts' delta + gamma gain should match
+collar_call = 0.0          # > 0: also sell calls at this × spot on the base puts' shares (collar); 0 = off
+sector_near = 0.0          # > 0: buy sector ETF stock_strikes spreads on sectors at or above this weight; 0 = off
+stock_top = 0.0           # > 0: single-stock puts on this top share of 7%+ holdings by score (old design) instead
+                           # of the absolute stock_min_score
+
+[stress]
+# PLAN.md §9, §16. Stock return = beta_mkt × SPY + beta_sec × (sector ETF − b × SPY) + noise; presets in stress.py.
+beta_window = 504          # trading days of factor betas and covariance, ending on the injection date
+recovery = 126             # trading days after the stress in which the factors climb back to their level before it
+date = ""                  # injection date; "" = last day of data (today's portfolio)
+paths = 500                # Monte Carlo paths, `uv run stress.py --paths` (~4 s a path)
+preview = 20               # dashboard fan (PLAN said 100: ~7 min at ~4 s a path)
+
+[validation]
+# PLAN.md §8, §16. Anchored walk-forward: train from dates.start to the end of year Y, test Y + 1.
+first_test = 2021          # first out-of-sample year (train 2018–2020)
+metric = "Calmar"          # pick the combo with the best training-window value of this metrics() column
+
+[validation.grid]
+# 3 × 2 × 2 × 2 × 2 = 48 combos (PLAN.md §16: ≤ 48). Keys are portfolio / [triggers] / [hedging] settings.
+optimiser = ["Risk parity", "HRP", "Inverse vol"]
+cov_window = [126, 252]    # covariance lookback, trading days
+drawdown = [-0.10, -0.15]  # [triggers] drawdown de-risk threshold
+base_ratio = [0.5, 1.0]    # [hedging] base SPY put size, share of beta-adjusted exposure
+base_moneyness = [0.90, 0.95]  # [hedging] base SPY put strike / spot

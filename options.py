@@ -1,0 +1,446 @@
+"""Phase 6 — option pricer (PLAN.md §7, §16).
+
+    uv run options.py             # download missing DoltHub chains, then print sample prices & Greeks,
+                                  # the put-call parity check, the calibration and the model-vs-DoltHub error table
+    uv run options.py --report    # same, no downloads
+
+Black-Scholes, European, continuous dividend yield q. Implied vol model:
+    base = GARCH_i × clip(VIX / GARCH_SPY, 0.8, 2.0)
+    ATM  = premium_b × base^power_b                                    b = "index" (SPY) or "stock"
+    IV(K) = ATM − skew_b·x + curv_b·x²,  x = ln(K/S) × (35 / days)^tenor_alpha
+premium, power, skew and curv are fitted per bucket on real puts from DoltHub `post-no-preference/options`
+(chains from ~Jan 2020); `uv run options.py` saves the fit, load_fit() reads it.
+"""
+import sys
+import time
+import warnings
+from functools import lru_cache
+
+import numpy as np
+import pandas as pd
+import requests
+from arch import arch_model
+from arch.utility.exceptions import ConvergenceWarning
+from scipy.stats import norm
+
+import data
+
+OPT = data.CFG["options"]
+CHAINS = data.DATA / "chains"
+FIT_PATH = data.DATA / "option_fit.parquet"  # per-smile fits, written by main()
+DOLT_URL = "https://www.dolthub.com/api/v1alpha1/post-no-preference/options/master"
+
+
+# ---------- Black-Scholes ----------
+
+def _d1d2(S, K, T, r, q, vol):
+    d1 = (np.log(S / K) + (r - q + vol * vol / 2) * T) / (vol * np.sqrt(T))
+    return d1, d1 - vol * np.sqrt(T)
+
+
+def bs(S, K, T, r, q, vol, kind="put"):
+    """European price; works on numbers or numpy arrays."""
+    d1, d2 = _d1d2(S, K, T, r, q, vol)
+    if kind == "call":
+        return S * np.exp(-q * T) * norm.cdf(d1) - K * np.exp(-r * T) * norm.cdf(d2)
+    return K * np.exp(-r * T) * norm.cdf(-d2) - S * np.exp(-q * T) * norm.cdf(-d1)
+
+
+def implied_vol(price, S, K, T, r, q, kind="put", lo=0.01, hi=5.0):
+    """Black-Scholes implied vol by bisection, vectorised. NaN where the price is outside [price at lo, price at hi]
+    (e.g. below intrinsic value)."""
+    price, lo, hi = np.asarray(price, float), np.full(np.shape(price), lo), np.full(np.shape(price), hi)
+    ok = (bs(S, K, T, r, q, lo, kind) <= price) & (price <= bs(S, K, T, r, q, hi, kind))
+    for _ in range(60):  # halves the bracket each time: 5 / 2^60, far below a hundredth of a vol point
+        mid = (lo + hi) / 2
+        above = bs(S, K, T, r, q, mid, kind) > price
+        hi, lo = np.where(above, mid, hi), np.where(above, lo, mid)
+    return np.where(ok, (lo + hi) / 2, np.nan)
+
+
+def greeks(S, K, T, r, q, vol, kind="put"):
+    """Analytic Greeks. vega per 1.00 of vol, theta per year (divide by 100 / 365 for per-point / per-day)."""
+    d1, d2 = _d1d2(S, K, T, r, q, vol)
+    eq, er, pdf = np.exp(-q * T), np.exp(-r * T), norm.pdf(d1)
+    gamma = eq * pdf / (S * vol * np.sqrt(T))
+    vega = S * eq * pdf * np.sqrt(T)
+    decay = -S * eq * pdf * vol / (2 * np.sqrt(T))
+    if kind == "call":
+        delta = eq * norm.cdf(d1)
+        theta = decay + q * S * eq * norm.cdf(d1) - r * K * er * norm.cdf(d2)
+    else:
+        delta = -eq * norm.cdf(-d1)
+        theta = decay - q * S * eq * norm.cdf(-d1) + r * K * er * norm.cdf(-d2)
+    return {"delta": delta, "gamma": gamma, "vega": vega, "theta": theta}
+
+
+# ---------- market inputs on a date ----------
+
+def asof(s, d):
+    """Last value of a dated series on or before d."""
+    return s.loc[:d].iloc[-1]
+
+
+def rate(d):
+    return asof(data.risk_free() if SCENARIO.get("rate") is None else SCENARIO["rate"], d) / 100
+
+
+# shortcut: one module-wide scenario at a time (stress.py), not safe for two Streamlit sessions stressing at once
+SCENARIO = {}
+
+
+def use(frames=None, vix_close=None, rate_pct=None):
+    """Price on a stress scenario: {index ticker: price frame} replaces the cache for those tickers, vix_close the
+    VIX closes, rate_pct the 3M rate in percent. use() goes back to the real cache. Clears the GARCH caches."""
+    SCENARIO.clear()
+    if frames is not None:
+        SCENARIO.update(frames=frames, vix=vix_close, rate=rate_pct)
+    for f in (returns, garch_params, garch):
+        f.cache_clear()
+
+
+def vix(d):
+    return asof(SCENARIO["vix"] if SCENARIO else data.load_prices("^VIX")["close"], d) / 100
+
+
+def frame(ticker):
+    f = SCENARIO.get("frames", {}).get(ticker)
+    return cached_frame(ticker) if f is None else f
+
+
+@lru_cache(maxsize=None)
+def cached_frame(ticker):
+    tmap = data.ticker_map()
+    f = data.load_prices(data.price_ticker(ticker, tmap))
+    if f is None:
+        raise KeyError(f"no cached prices for {ticker}")
+    return f
+
+
+def spot(ticker, d):
+    """Close as traded on d: the cache's close is split-adjusted, so undo the splits after d (option strikes aren't)."""
+    f = frame(ticker)
+    later = f.loc[f.index > d, "splits"]
+    return asof(f["close"], d) * later[later > 0].prod()
+
+
+def div_yield(ticker, d):
+    """Trailing 12-month dividends ÷ close (both split-adjusted, so the ratio is right)."""
+    f = frame(ticker).loc[:d]
+    return f.loc[f.index > d - pd.Timedelta(days=365), "dividends"].sum() / f["close"].iloc[-1]
+
+
+@lru_cache(maxsize=None)
+def returns(ticker):
+    return frame(ticker)["adj_close"].pct_change().dropna() * 100
+
+
+@lru_cache(maxsize=None)
+def garch_params(ticker, month):
+    """GARCH(1,1) parameters refitted monthly: on the last `garch_window` returns before `month` starts."""
+    r = returns(ticker).loc[:month.start_time - pd.Timedelta(days=1)].iloc[-OPT["garch_window"]:]
+    with warnings.catch_warnings():  # fits on stress months sometimes warn; the params were checked sane (PLAN §9)
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        return arch_model(r, vol="GARCH", p=1, q=1, rescale=False).fit(disp="off").params
+
+
+@lru_cache(maxsize=None)
+def garch(ticker, d):
+    """Annualised GARCH(1,1) vol forecast on close d, averaged over the next `horizon` trading days: this month's
+    parameters run through the returns up to d (1 ms, vs 11 ms for a full fit, so puts can be marked daily).
+    shortcut: one horizon (~35 calendar days) for every expiry; upgrade if a tenor far from a month is used."""
+    r = returns(ticker).loc[:d].iloc[-OPT["garch_window"]:]
+    res = arch_model(r, vol="GARCH", p=1, q=1, rescale=False).fix(garch_params(ticker, d.to_period("M")))
+    var = res.forecast(horizon=OPT["horizon"], reindex=False).variance.iloc[-1].mean()
+    return float(np.sqrt(var * 252) / 100)
+
+
+def bucket(ticker):
+    """SPY and the other ETFs/indices in data.yahoo_extra (sector ETF puts) price with the index fit."""
+    return "index" if ticker in data.CFG["data"]["yahoo_extra"] else "stock"
+
+
+def base_vol(ticker, d):
+    """GARCH_i × clip(VIX / GARCH_SPY): the stock's own forecast, scaled to the market's fear level."""
+    return garch(ticker, d) * np.clip(vix(d) / garch("SPY", d), OPT["vix_clip"][0], OPT["vix_clip"][1])
+
+
+def model_atm(base, b):
+    """premium × base^power. power < 1 for stocks: high-vol names' options trade below their GARCH vol, low-vol
+    names' above it (a single premium was ~5 vol pts off for stocks)."""
+    return b["premium"] * base ** b["power"]
+
+
+def atm_vol(ticker, d, fit=None):
+    return model_atm(base_vol(ticker, d), (fit or month_fit(d))[bucket(ticker)])
+
+
+def scaled_x(moneyness, days):
+    """ln(K/S) scaled to a 35-day option: skew flattens as expiry gets longer. tenor_alpha = 0.3 was picked on SPY
+    40–75 DTE puts (0 left 49-day 85–92.5% puts 24% too dear, the textbook 0.5 made them 15% too cheap)."""
+    return np.log(moneyness) * (35 / np.asarray(days, dtype=float)) ** OPT["tenor_alpha"]
+
+
+def smile(atm, moneyness, skew, curv=0.0, days=35):
+    """IV at strike/spot = moneyness: ATM − skew·x + curv·x², x = scaled_x, skew and curv in vol units.
+    Additive, not ATM × (1 − skew·x): real SPY skew is about the same in vol points whether ATM is 10% or 30%, so
+    a relative skew is far too steep in calm markets and too flat in panics (40% vs 9% price error at 85–92.5%).
+    Floored at 20% of ATM so far-OTM calls can't go to zero vol."""
+    x = scaled_x(moneyness, days)
+    return np.maximum(atm - skew * x + curv * x * x, 0.2 * atm)
+
+
+def month_fit(d):
+    """The saved fit on smiles up to the 1st of d's month: no lookahead (Phase 9 walk-forward needs it)."""
+    return _month_fit(d.year, d.month)
+
+
+@lru_cache(maxsize=None)
+def _month_fit(year, month):
+    return load_fit(pd.Timestamp(year, month, 1))
+
+
+def default_fit():
+    return {b: {k: OPT[f"{k}_{b}"] for k in ["premium", "power", "skew", "curv"]} for b in ["index", "stock"]}
+
+
+def price(ticker, d, moneyness, days, kind="put", fit=None):
+    """Model price and Greeks of a European option on `ticker` decided at close d, strike = moneyness × spot,
+    expiring in `days` calendar days. Prices in dollars per share. fit: from load_fit(); default month_fit(d)."""
+    fit = fit or month_fit(d)
+    S, T = spot(ticker, d), days / 365
+    b = fit[bucket(ticker)]
+    vol = smile(atm_vol(ticker, d, fit), moneyness, b["skew"], b["curv"], days)
+    r, q = rate(d), div_yield(ticker, d)
+    out = {"spot": S, "strike": moneyness * S, "vol": vol, "price": bs(S, moneyness * S, T, r, q, vol, kind)}
+    return out | greeks(S, moneyness * S, T, r, q, vol, kind)
+
+
+# ---------- DoltHub chains ----------
+
+def dolt(sql):
+    """One query against the DoltHub SQL API. Range filters on date time out, so callers use date = '...'."""
+    for attempt in range(3):
+        try:
+            j = requests.get(DOLT_URL, params={"q": sql}, timeout=60).json()
+        except (requests.RequestException, ValueError):
+            time.sleep(5)
+            continue
+        if j["query_execution_status"] in ("Success", "RowLimit"):
+            return pd.DataFrame(j["rows"])
+        time.sleep(5)
+    raise RuntimeError(f"DoltHub query failed: {sql}")
+
+
+def chain_path(d, ticker):
+    return CHAINS / f"{d:%Y-%m-%d}_{ticker}.parquet"
+
+
+def fetch_chains(d, tickers, expiration=None):
+    """Puts for several names on one day in one query (each query takes 10–40 s, so batch), optionally one
+    expiry only (keeps a 20-name batch under the API's 1,000-row cap). Cached per name; an empty file marks
+    'no data', so it isn't asked again. Returns {ticker: frame}."""
+    todo = [t for t in tickers if not chain_path(d, t).exists()]
+    if todo:
+        names = "','".join(todo)
+        exp = f" AND expiration = '{expiration:%Y-%m-%d}'" if expiration is not None else ""
+        df = dolt("SELECT date, act_symbol, expiration, strike, bid, ask, vol FROM option_chain "
+                  f"WHERE date = '{d:%Y-%m-%d}' AND call_put = 'Put' AND act_symbol IN ('{names}'){exp}")
+        df = df.reindex(columns=["date", "act_symbol", "expiration", "strike", "bid", "ask", "vol"])
+        CHAINS.mkdir(exist_ok=True)
+        for t in todo:
+            df[df["act_symbol"] == t].to_parquet(chain_path(d, t))
+        time.sleep(OPT["dolt_pause_s"])
+    return {t: pd.read_parquet(chain_path(d, t)) for t in tickers}
+
+
+def keep_names(d):
+    p = data.ROOT / "selections" / data.CFG["dates"]["start"] / f"keep_{d.year}.txt"
+    return p.read_text().split() if p.exists() else []
+
+
+def sample_plan():
+    """(month, candidate days) for every month with chains: the 2nd-Friday decision day and up to 4 trading days
+    before it (DoltHub skips days). SPY every month; held names every `stock_every` months."""
+    days = data.load_prices("SPY").index
+    fridays = pd.date_range(OPT["chains_start"], days[-1], freq="WOM-2FRI")
+    return [(f, list(days[days <= f][-5:][::-1])) for f in fridays]
+
+
+def download():
+    """Find the first candidate day with SPY data each month, then fetch the held names on that day, on the
+    SPY expiry nearest 35 DTE (DoltHub lists the same expiries for every name on a day)."""
+    plan = sample_plan()
+    for i, (f, cands) in enumerate(plan):
+        day = next((d for d in cands if len(fetch_chains(d, ["SPY"])["SPY"])), None)
+        if day is not None and f.month % OPT["stock_every"] == 1 % OPT["stock_every"]:
+            exps = pd.to_datetime(fetch_chains(day, ["SPY"])["SPY"]["expiration"].unique())
+            exp = exps[np.abs((exps - day).days - 35).argmin()]
+            fetch_chains(day, keep_names(day), exp)
+        print(f"\r{i + 1}/{len(plan)} months", end="", flush=True)
+    print()
+
+
+def chains():
+    """All cached non-empty puts, numeric columns, with days to expiry."""
+    files = sorted(CHAINS.glob("*.parquet")) if CHAINS.exists() else []
+    df = pd.concat([pd.read_parquet(p) for p in files] or [pd.DataFrame()], ignore_index=True)
+    if df.empty:
+        return df
+    df = df.dropna(subset=["strike"])
+    for c in ["strike", "bid", "ask", "vol"]:
+        df[c] = pd.to_numeric(df[c])
+    df["date"], df["expiration"] = pd.to_datetime(df["date"]), pd.to_datetime(df["expiration"])
+    df["dte"] = (df["expiration"] - df["date"]).dt.days
+    return df
+
+
+# ---------- calibration & validation ----------
+
+def observations(df):
+    """Per put on the expiry nearest 35 DTE: spot, moneyness, real IV, model inputs. One row per put.
+    Real IV is backed out of the bid-ask mid with our own Black-Scholes, r and q, not taken from DoltHub's `vol`
+    column: that column is sometimes garbage (2021-11-12 SPY: 74% at the money for a ~14% vol price), and our
+    own IV is exactly what the pricer has to reproduce. DoltHub's value is kept as dolt_vol."""
+    rows = []
+    for (d, t), g in df.groupby(["date", "act_symbol"]):
+        try:
+            S = spot(t, d)
+            g_i, g_spy = garch(t, d), garch("SPY", d)
+        except (KeyError, IndexError, ValueError):
+            continue  # no cached prices for that name (or too short a history)
+        exp = g.loc[(g["dte"] - 35).abs().idxmin(), "expiration"]
+        g = g[g["expiration"] == exp].rename(columns={"vol": "dolt_vol"})
+        g = g.assign(moneyness=g["strike"] / S, mid=(g["bid"] + g["ask"]) / 2)
+        g = g[g["moneyness"].between(*OPT["fit_moneyness"]) & (g["mid"] >= 0.05)]
+        r, q = rate(d), div_yield(t, d)
+        g = g.assign(vol=implied_vol(g["mid"], S, g["strike"], g["dte"] / 365, r, q)).dropna(subset=["vol"])
+        if len(g) < 3:
+            continue
+        ratio = np.clip(vix(d) / g_spy, OPT["vix_clip"][0], OPT["vix_clip"][1])
+        rows.append(g.assign(ticker=t, bucket=bucket(t), spot=S, base=g_i * ratio, vix_ratio=vix(d) / g_spy,
+                             r=r, q=q))
+    return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
+
+
+def atm_real(g):
+    """Real ATM IV of one smile: linear interpolation in ln(K/S) at 0 (nearest edge if no strike straddles spot)."""
+    g = g.sort_values("moneyness")
+    return float(np.interp(0.0, np.log(g["moneyness"]), g["vol"]))
+
+
+def fit(obs):
+    """Per smile: real ATM, model base, and the least-squares fit of IV − ATM = −skew·x + curv·x² (x = scaled_x;
+    no intercept: 0 at the money). Then summarise() per bucket."""
+    per = []
+    for (d, t), g in obs.groupby(["date", "ticker"]):
+        a, x = atm_real(g), scaled_x(g["moneyness"].to_numpy(), g["dte"].to_numpy())
+        (neg_skew, curv), *_ = np.linalg.lstsq(np.column_stack([x, x * x]), g["vol"].to_numpy() - a, rcond=None)
+        per.append({"date": d, "ticker": t, "bucket": g["bucket"].iloc[0], "atm_real": a, "base": g["base"].iloc[0],
+                    "skew": float(-neg_skew), "curv": float(curv)})
+    per = pd.DataFrame(per)
+    return summarise(per), per
+
+
+def summarise(per):
+    """Per-smile fits -> per bucket: log ATM = log premium + power·log base (least squares over smiles; power 1
+    and the median ratio if a bucket has under 10 smiles), skew and curv = medians. No smiles: config defaults."""
+    out = default_fit()
+    for b, g in per.groupby("bucket"):
+        if len(g) >= 10:
+            power, log_prem = np.polyfit(np.log(g["base"]), np.log(g["atm_real"]), 1)
+        else:
+            power, log_prem = 1.0, np.log((g["atm_real"] / g["base"]).median())
+        out[b] = {"premium": float(np.exp(log_prem)), "power": float(power), "skew": float(g["skew"].median()),
+                  "curv": float(g["curv"].median()), "smiles": len(g)}
+    return out
+
+
+def load_fit(asof=None):
+    """The fit saved by `uv run options.py` (config defaults if none). asof: only smiles on or before that date
+    (walk-forward, no lookahead); before the first DoltHub chain (2018–19) that is all of them — there is
+    nothing earlier to fit on, a known lookahead (PLAN.md §7)."""
+    if not FIT_PATH.exists():
+        return default_fit()
+    per = pd.read_parquet(FIT_PATH)
+    if asof is not None and (per["date"] <= asof).any():
+        per = per[per["date"] <= asof]
+    return summarise(per)
+
+
+def errors(obs, f):
+    """Model vs real for each put: IV error in vol points, price error vs mid, inside the bid-ask or not."""
+    o = obs.copy()
+    par = {k: o["bucket"].map({b: f[b][k] for b in f}) for k in ["premium", "power", "skew", "curv"]}
+    o["model_vol"] = smile(model_atm(o["base"], par), o["moneyness"], par["skew"], par["curv"], o["dte"])
+    o["model"] = bs(o["spot"], o["strike"], o["dte"] / 365, o["r"], o["q"], o["model_vol"])
+    o["vol_err"] = o["model_vol"] - o["vol"]
+    o["price_err"] = o["model"] / o["mid"] - 1
+    o["inside"] = o["model"].between(o["bid"], o["ask"])
+    return o
+
+
+def error_table(e, by):
+    return e.groupby(by).agg(puts=("price_err", "size"),
+                             vol_err=("vol_err", "median"), abs_vol_err=("vol_err", lambda s: s.abs().median()),
+                             price_err=("price_err", "median"), abs_price_err=("price_err", lambda s: s.abs().median()),
+                             inside=("inside", "mean"))
+
+
+def moneyness_band(m):
+    return pd.cut(m, [0, 0.85, 0.925, 0.975, 1.025, 9], labels=["<85%", "85-92.5%", "92.5-97.5%", "97.5-102.5%", ">102.5%"])
+
+
+# ---------- report ----------
+
+def parity_check(S=100.0, T=35 / 365, r=0.04, q=0.013, vol=0.2):
+    """Max |C − P − (S e^-qT − K e^-rT)| over a strike grid."""
+    K = np.linspace(70, 130, 25)
+    return float(np.abs(bs(S, K, T, r, q, vol, "call") - bs(S, K, T, r, q, vol) - (S * np.exp(-q * T) - K * np.exp(-r * T))).max())
+
+
+def main():
+    if "--report" not in sys.argv:
+        download()
+    pd.set_option("display.width", 160)
+    print(f"Put-call parity: max error {parity_check():.2e}")
+
+    df = chains()
+    if df.empty:
+        print("No chains cached; run without --report.")
+        return
+    obs = observations(df)
+    f, per = fit(obs)
+    per.to_parquet(FIT_PATH)
+    print(f"\nChains: {df['date'].nunique()} days, {df['act_symbol'].nunique()} names, {len(obs)} puts used "
+          f"(expiry nearest 35 DTE, moneyness {OPT['fit_moneyness'][0]}–{OPT['fit_moneyness'][1]})")
+    print("\nCalibration (config defaults in brackets):")
+    for b in ["index", "stock"]:
+        print(f"  {b:5}  premium {f[b]['premium']:.3f} [{OPT['premium_' + b]}]   power {f[b]['power']:.2f} "
+              f"[{OPT['power_' + b]}]   skew {f[b]['skew']:.2f} [{OPT['skew_' + b]}]   curv {f[b]['curv']:.1f} "
+              f"[{OPT['curv_' + b]}]   smiles {f[b].get('smiles', 0)}")
+    capped = obs.groupby(["date", "ticker"])["vix_ratio"].first() > OPT["vix_clip"][1]
+    print(f"  VIX/GARCH_SPY above the {OPT['vix_clip'][1]} cap on {capped.mean():.0%} of smiles")
+
+    d = df["date"].max()
+    print(f"\nSample SPY puts on {d:%Y-%m-%d}, 35 days, fitted model (per share):")
+    for m in [1.0, 0.95, 0.90]:
+        p = price("SPY", d, m, 35, fit=f)
+        print(f"  {m:.0%} strike {p['strike']:8.2f}  vol {p['vol']:.1%}  price {p['price']:6.2f}  delta {p['delta']:+.3f}"
+              f"  gamma {p['gamma']:.4f}  vega/pt {p['vega'] / 100:.3f}  theta/day {p['theta'] / 365:+.3f}")
+
+    e = errors(obs, f)
+    e["year"] = e["date"].dt.year
+    print("\nModel vs DoltHub, by year and bucket (medians; inside = share of model prices inside bid-ask):")
+    print(error_table(e, ["bucket", "year"]).round(3).to_string())
+    print("\nBy moneyness:")
+    print(error_table(e, ["bucket", moneyness_band(e["moneyness"])]).round(3).to_string())
+
+    # Out-of-tenor check: the fit only sees the expiry nearest 35 DTE; trigger top-ups buy ~50–60 DTE
+    lo = errors(observations(df[(df["act_symbol"] == "SPY") & df["dte"].between(40, 75)]), f)
+    print(f"\nSPY on 40–75 DTE expiries (not used in the fit; median {lo['dte'].median():.0f} days):")
+    print(error_table(lo, [moneyness_band(lo["moneyness"])]).round(3).to_string())
+
+
+if __name__ == "__main__":
+    main()

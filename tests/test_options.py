@@ -1,0 +1,63 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+import options
+
+ARGS = dict(S=100.0, K=95.0, T=35 / 365, r=0.04, q=0.013, vol=0.22)
+
+
+def test_put_call_parity():
+    assert options.parity_check() < 1e-10
+
+
+def test_known_value():
+    # Hull's textbook example: S=42, K=40, r=10%, vol=20%, T=0.5 -> call 4.76, put 0.81
+    assert options.bs(42, 40, 0.5, 0.10, 0.0, 0.20, "call") == pytest.approx(4.759, abs=1e-3)
+    assert options.bs(42, 40, 0.5, 0.10, 0.0, 0.20) == pytest.approx(0.8086, abs=1e-3)
+
+
+@pytest.mark.parametrize("kind", ["put", "call"])
+def test_greeks_match_finite_differences(kind):
+    g, a = options.greeks(**ARGS, kind=kind), ARGS
+    p = lambda **kw: options.bs(**(a | kw), kind=kind)
+    h = 1e-3
+    assert g["delta"] == pytest.approx((p(S=a["S"] + h) - p(S=a["S"] - h)) / (2 * h), rel=1e-5)
+    assert g["gamma"] == pytest.approx((p(S=a["S"] + h) - 2 * p() + p(S=a["S"] - h)) / h**2, rel=1e-3)
+    assert g["vega"] == pytest.approx((p(vol=a["vol"] + h) - p(vol=a["vol"] - h)) / (2 * h), rel=1e-5)
+    # theta = change in value as calendar time passes = −dV/dT
+    assert g["theta"] == pytest.approx(-(p(T=a["T"] + h) - p(T=a["T"] - h)) / (2 * h), rel=1e-4)
+
+
+def test_smile_puts_richer_and_floored():
+    iv = options.smile(0.2, np.array([0.9, 1.0, 1.1, 50.0]), 3.0)
+    assert iv[0] > iv[1] > iv[2]
+    assert iv[3] == pytest.approx(0.04)  # floor at 20% of ATM
+
+
+def test_spot_undoes_later_splits():
+    # AAPL split 4:1 on 2020-08-31; the cache's close is split-adjusted (~77.6), traded price was ~310
+    assert options.spot("AAPL", pd.Timestamp("2020-01-10")) == pytest.approx(310.33, abs=0.05)
+
+
+def test_fit_recovers_known_smile():
+    # Fake chain built from the model itself: the fit must give back all four parameters.
+    # 12 smiles with different base vols and expiries, all from one known model
+    m = np.array([0.8, 0.9, 0.95, 1.0, 1.05])
+    true = {"premium": 0.7, "power": 0.8, "skew": 0.9, "curv": 0.5}
+    obs = pd.concat([pd.DataFrame({"date": pd.Timestamp("2024-01-12") + pd.Timedelta(days=i), "ticker": "SPY",
+                                   "bucket": "index", "moneyness": m, "dte": dte, "base": base,
+                                   "vol": options.smile(options.model_atm(base, true), m, 0.9, 0.5, dte)})
+                     for i, (base, dte) in enumerate([(b_, d_) for b_ in [0.1, 0.15, 0.2, 0.3] for d_ in [28, 35, 49]])])
+    f, _ = options.fit(obs)
+    for k, v in true.items():
+        assert f["index"][k] == pytest.approx(v, rel=1e-6)
+
+
+def test_implied_vol_round_trip_and_bounds():
+    K = np.array([80.0, 95.0, 100.0, 110.0])
+    vols = np.array([0.45, 0.25, 0.2, 0.15])
+    px = options.bs(100.0, K, 35 / 365, 0.04, 0.013, vols)
+    assert options.implied_vol(px, 100.0, K, 35 / 365, 0.04, 0.013) == pytest.approx(vols, abs=1e-8)
+    # a put priced below intrinsic value has no implied vol
+    assert np.isnan(options.implied_vol(np.array([5.0]), 100.0, np.array([110.0]), 35 / 365, 0.04, 0.0))[0]

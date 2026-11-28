@@ -1,0 +1,9 @@
+[client]
+toolbarMode = "minimal"   # hide the Deploy button for presenting
+
+[theme]
+base = "dark"
+primaryColor = "#E0AC4A"
+backgroundColor = "#0F1A2B"
+secondaryBackgroundColor = "#16233A"
+textColor = "#E9EDF3"

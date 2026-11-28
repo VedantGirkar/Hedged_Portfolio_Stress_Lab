@@ -1,0 +1,79 @@
+/* Dashboard styles. Colors come from the --vars app.py sets for the chosen theme. */
+@import url('https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap');
+
+.stApp { background: var(--bg); color: var(--ink); }
+.stApp, .stApp p, .stApp li, .stApp label, .stApp input, .stApp button, .stApp td, .stApp th,
+.stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp summary {
+  font-family: 'Schibsted Grotesk', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+[data-testid="stHeader"] { background: transparent; }
+.block-container { max-width: 1840px; padding: 2.2rem 2.5rem 5rem; }
+
+.stApp h1 { font-size: 2.5rem; font-weight: 800; letter-spacing: -0.025em; line-height: 1.1; color: var(--ink); padding: 0; }
+.stApp h2 { font-size: 1.4rem; font-weight: 700; letter-spacing: -0.01em; color: var(--ink); margin: 2.8rem 0 0.2rem; padding: 0; }
+.stApp h3 { font-size: 1.05rem; font-weight: 600; color: var(--ink); margin: 0.6rem 0 0.2rem; padding: 0; }
+.stApp p, .stApp li { color: var(--ink); }
+.stApp p.subtitle { color: var(--muted); font-size: 1.05rem; margin: 0.35rem 0 0; }
+.stApp p.lede { color: var(--muted); font-size: 0.95rem; line-height: 1.55; max-width: 72ch; margin: 0 0 0.8rem; }
+.stApp p.note { color: var(--muted); font-size: 0.82rem; line-height: 1.5; margin-top: 0.3rem; }
+
+/* opening sentence */
+.stApp p.story { font-size: 1.75rem; line-height: 1.38; font-weight: 400; color: var(--muted); max-width: 30ch; letter-spacing: -0.01em; }
+.stApp .story b { color: var(--ink); font-weight: 700; }
+.stApp .story .core { color: var(--core); }
+.key { display: flex; gap: 1.4rem; margin-top: 1.2rem; color: var(--muted); font-size: 0.9rem; }
+.swatch { display: inline-block; width: 0.75rem; height: 0.75rem; border-radius: 2px; margin-right: 0.45rem; vertical-align: -0.05rem; }
+
+/* tabs */
+.stTabs [data-baseweb="tab-list"] { gap: 1.8rem; border-bottom: 1px solid var(--rule); background: transparent; }
+.stTabs [data-baseweb="tab"] { color: var(--muted); background: transparent; padding: 0.6rem 0; }
+.stTabs [data-baseweb="tab"] p { font-size: 0.98rem; font-weight: 500; color: inherit; }
+.stTabs [aria-selected="true"] { color: var(--ink); }
+.stTabs [data-baseweb="tab-highlight"] { background: var(--core); height: 2px; }
+.stTabs [data-baseweb="tab-border"] { display: none; }
+
+/* widgets */
+[data-testid="stWidgetLabel"] p { color: var(--muted); font-size: 0.85rem; }
+.stApp [data-baseweb="select"] > div { background-color: var(--panel) !important; border-color: var(--rule) !important; color: var(--ink) !important; }
+.stApp [data-baseweb="select"] input, .stApp [data-baseweb="select"] div { color: var(--ink); }
+[data-baseweb="select"] svg { fill: var(--muted); }
+[data-baseweb="popover"] ul, [data-baseweb="popover"] li { background: var(--panel); color: var(--ink); }
+[data-baseweb="popover"] li:hover, [data-baseweb="popover"] li[aria-selected="true"] { background: var(--rule); }
+[data-testid="stButtonGroup"] button { background: var(--panel); color: var(--muted); border-color: var(--rule); }
+[data-testid="stButtonGroup"] button p { color: inherit; }
+[data-testid="stButtonGroup"] button:hover { color: var(--ink); }
+[data-testid="stButtonGroup"] button[aria-checked="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+[data-testid="stCheckbox"] label p { color: var(--muted); }
+[data-testid="stCheckbox"] label > div { background: var(--rule) !important; }
+[data-testid="stCheckbox"] label:has(input:checked) > div { background: var(--core) !important; }
+[data-testid="stCheckbox"] label > div > div { background: var(--panel) !important; box-shadow: 0 0 0 1px var(--rule); }
+[data-testid="stExpander"] details { background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; }
+[data-testid="stExpander"] summary, [data-testid="stExpander"] summary p { color: var(--ink); }
+.stRadio label p { color: var(--ink); }
+button:focus-visible, [role="tab"]:focus-visible { outline: 2px solid var(--core); outline-offset: 2px; }
+
+/* tables */
+.scroll { max-height: 560px; overflow: auto; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+.tbl th { text-align: left; color: var(--muted); font-weight: 500; font-size: 0.82rem; padding: 0.5rem 0.6rem;
+          border-bottom: 1px solid var(--rule); position: sticky; top: 0; background: var(--bg); }
+.tbl td { padding: 0.55rem 0.6rem; border-bottom: 1px solid var(--rule); color: var(--ink); white-space: nowrap; }
+.tbl .num { text-align: right; }
+.tbl tr.core td:first-child { box-shadow: inset 3px 0 0 var(--core); }
+.tbl td.tk { font-weight: 700; }
+.bar { display: inline-block; width: 64px; height: 6px; border-radius: 3px; background: var(--rule); vertical-align: middle; margin-right: 0.5rem; }
+.bar i { display: block; height: 100%; border-radius: 3px; background: var(--core); }
+.up { color: var(--up) !important; }
+.down { color: var(--down) !important; }
+
+/* stat line under the stock-vs-index chart */
+.stats { display: flex; flex-wrap: wrap; gap: 0.6rem 2.2rem; margin: 0.4rem 0 0; }
+.stats div { color: var(--muted); font-size: 0.85rem; }
+.stats b { display: block; color: var(--ink); font-size: 1.25rem; font-weight: 700; }
+
+@media (max-width: 700px) {
+  .stApp p.story { font-size: 1.3rem; }
+  .stApp h1 { font-size: 1.9rem; }
+}
+.stApp .muted { color: var(--muted); }
