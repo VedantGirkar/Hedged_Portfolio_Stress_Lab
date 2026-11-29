@@ -566,6 +566,7 @@ def main():
     print(f"\nHedged beats unhedged on max drawdown in {better:.0%} of {len(full)} scenario runs. "
           f"Hedge P&L and recovery: stress days only / until back to the value on {T:%Y-%m-%d}.")
     OUT.mkdir(exist_ok=True)
+    (OUT / "start.txt").write_text(data.CFG["dates"]["start"])  # the dashboard shows results for this start only
     table.assign(T=T).to_parquet(OUT / "summary.parquet")
     pd.concat(keep["navs"]).rename_axis("date").reset_index().to_parquet(OUT / "paths.parquet")
     for k in ["events", "trades", "holdings", "moves"]:

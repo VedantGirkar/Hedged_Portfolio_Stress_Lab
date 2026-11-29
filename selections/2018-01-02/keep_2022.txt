@@ -1,3 +1,4 @@
+AVB
 BAC
 BRK.B
 COP
@@ -15,6 +16,5 @@ PSA
 SCHW
 SPG
 TGT
-TSLA
 WFC
 XOM

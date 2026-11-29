@@ -65,7 +65,9 @@ def frontier(mu, cov, sectors=None, invest=1.0, rf=0.0, n=30):
     """Long-only frontier points (vol, ret), capped when `sectors` is given (stock + sector caps on the stock
     sleeve, scaled by invest), plus the min-variance and max-Sharpe weights."""
     def ef():
-        e = EfficientFrontier(mu, cov, weight_bounds=(0, min(1.0, P["max_weight"] / invest) if sectors is not None else 1))
+        # CLARABEL: the default OSQP returns "optimal_inaccurate" on ~1 in 400 frontier points (14 warnings over 108 dates)
+        e = EfficientFrontier(mu, cov, weight_bounds=(0, min(1.0, P["max_weight"] / invest) if sectors is not None else 1),
+                              solver="CLARABEL")
         if sectors is not None:
             sec = sectors.reindex(cov.index).fillna("Unknown")
             e.add_sector_constraints(sec.to_dict(), {}, {s: min(1.0, P["max_sector"] / invest) for s in sec.unique()})

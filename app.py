@@ -32,8 +32,22 @@ FONT = "Schibsted Grotesk, system-ui, sans-serif"
 CHART = {"displayModeBar": False}
 
 # ---------- header + theme ----------
-left, right = st.columns([5, 1.3], vertical_alignment="bottom")
+left, mid, right = st.columns([5, 1.5, 1.3], vertical_alignment="bottom")
 dark = right.toggle("Dark mode", value=True)
+# Restart: every start date with a built universe (`START=<date> uv run backtest.py` builds one)
+built = sorted(p.name for p in universe.SELECTIONS.iterdir() if (p / "keep_" f"{p.name[:4]}.txt").exists())
+if built:
+    start_ = data.CFG["dates"]["start"]
+    data.CFG["dates"]["start"] = mid.selectbox(  # shortcut: module-wide, so two browser tabs share one start
+        "Start date", built, index=built.index(start_) if start_ in built else 0,
+        help="Restart the whole backtest on another date. Build a new one with "
+             "`START=YYYY-MM-DD uv run backtest.py`, then reload.")
+
+
+def saved_for_start(folder):
+    """Saved script results (stress, walk-forward) belong to the start date they were run on (start.txt)."""
+    p = folder / "start.txt"
+    return p.exists() and p.read_text().strip() == data.CFG["dates"]["start"]
 T = THEMES["dark" if dark else "light"]
 css = (data.ROOT / "app.css").read_text()
 st.markdown("<style>:root{" + "".join(f"--{k}:{v};" for k, v in T.items()) + "}" + css + "</style>",
@@ -574,9 +588,9 @@ with tab_perf:
 
     # Phase 9: walk-forward, read from data/walkforward/ (uv run validate.py)
     st.markdown("<h2>Walk-forward: out of sample</h2>", unsafe_allow_html=True)
-    wf_saved = validate.load()
+    wf_saved = validate.load() if saved_for_start(validate.OUT) else None
     if wf_saved is None:
-        st.info("No walk-forward runs saved yet. Run `uv run validate.py` (48 runs of the full strategy, about "
+        st.info("No walk-forward runs saved for this start date yet. Run `uv run validate.py` (48 runs of the full strategy, about "
                 "40 s each), then reload.")
     else:
         wf = walk_forward_report((validate.OUT / "navs.parquet").stat().st_mtime)
@@ -617,7 +631,9 @@ with tab_perf:
         fig.update_xaxes(side="top", showgrid=False, type="category")
         show(fig, 60 + 44 * len(grid_cols))
         st.html("<p class='note'>Each column is one test year, chosen on data up to the end of the year before. "
-                "Stable rows mean the setting doesn't depend on which years you look at. Test-year returns: "
+                "Stable rows mean the setting doesn't depend on which years you look at. A change of settings costs a "
+                f"full round trip of the stocks ({pct(p['switch cost'].max(), sign=False)} of value) on the first "
+                "test day. Test-year returns, after that cost: "
                 + ", ".join(f"{y} {pct(r)}" for y, r in p["test return"].items()) + ".</p>")
 
         st.markdown(f"<h3>Sensitivity, whole period</h3>", unsafe_allow_html=True)
@@ -1501,8 +1517,9 @@ with tab_stress:
         "the stress days, as a share of that value. Stock betas to rates and the dollar are rough (two years of daily "
         "data).</p>", unsafe_allow_html=True)
     saved_ = stress.OUT / "holdings.parquet"
-    if not saved_.exists():
-        st.info("No saved preset results yet. Run `uv run stress.py` (a few minutes), then reload.")
+    if not (saved_.exists() and saved_for_start(stress.OUT)):
+        st.info("No saved preset results for this start date yet. Run `uv run stress.py` (a few minutes; prefix "
+                "`START=<date>` for another start date), then reload.")
     else:
         summ = pd.read_parquet(stress.OUT / "summary.parquet")
         day = pd.Timestamp(summ["T"].iloc[0])

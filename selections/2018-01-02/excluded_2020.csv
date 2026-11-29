@@ -1,5 +1,4 @@
 ticker,reason
-AIV,price below min
 ANSS,no prices
 CTVA,short history
 DOW,short history
@@ -10,7 +9,6 @@ FOXA,short history
 FRC,no prices
 INFO,no prices
 IR,short history
-NVDA,price below min
 VIAC,stale prices
 WRK,no prices
 GOOG,same company as GOOGL
@@ -23,6 +21,7 @@ ADM,illiquid
 ADS,illiquid
 AEE,illiquid
 AES,illiquid
+AIV,illiquid
 AIZ,illiquid
 AJG,illiquid
 AKAM,illiquid
@@ -154,6 +153,7 @@ PBCT,illiquid
 PCAR,illiquid
 PEAK,illiquid
 PFG,illiquid
+PHM,illiquid
 PKG,illiquid
 PKI,illiquid
 PNR,illiquid

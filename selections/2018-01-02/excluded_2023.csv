@@ -3,7 +3,6 @@ ANSS,no prices
 CARR,short history
 CCL,price below min
 CEG,short history
-CTVA,price below min
 EQR,no prices
 FRC,no prices
 LUMN,price below min
@@ -59,6 +58,7 @@ CPB,illiquid
 CPRT,illiquid
 CPT,illiquid
 CRL,illiquid
+CTAS,illiquid
 CTLT,illiquid
 DGX,illiquid
 DISH,illiquid

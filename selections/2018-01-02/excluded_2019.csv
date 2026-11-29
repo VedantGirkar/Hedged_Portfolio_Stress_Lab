@@ -1,11 +1,9 @@
 ticker,reason
-AIV,price below min
 ANSS,no prices
 APC,no prices
 ARNC,short history
 BHF,short history
 CBS,no prices
-CMG,price below min
 COTY,price below min
 EQR,no prices
 F,price below min
@@ -13,13 +11,12 @@ FOX,no prices
 FOXA,no prices
 FRC,no prices
 FTV,short history
+GE,price below min
 INFO,no prices
 IR,short history
-KLAC,price below min
 LW,short history
 MAT,price below min
 NFX,no prices
-NVDA,price below min
 STI,no prices
 UA,short history
 WRK,no prices
@@ -30,6 +27,7 @@ ABC,illiquid
 ADS,illiquid
 AEE,illiquid
 AES,illiquid
+AIV,illiquid
 AIZ,illiquid
 AJG,illiquid
 AKAM,illiquid
@@ -80,6 +78,7 @@ EXPD,illiquid
 EXR,illiquid
 FBHS,illiquid
 FFIV,illiquid
+FIS,illiquid
 FL,illiquid
 FLIR,illiquid
 FLR,illiquid
@@ -120,6 +119,7 @@ JEC,illiquid
 JEF,illiquid
 JKHY,illiquid
 JNPR,illiquid
+JWN,illiquid
 KEYS,illiquid
 KIM,illiquid
 KMX,illiquid

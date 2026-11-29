@@ -50,6 +50,13 @@ def window_prices(asof, tickers, frames=None):
     return pd.DataFrame({t: frames[t]["adj_close"] for t in tickers if t in frames}).reindex(days)
 
 
+def traded_close(f, d):
+    """Close on d as it traded: the cache's close is split-adjusted, so undo the splits after d (no lookahead:
+    otherwise NVDA's ~$200 in 2018 reads as ~$5 after its later splits)."""
+    later = f.loc[f.index > d, "splits"]
+    return f.at[d, "close"] * later[later > 0].prod()
+
+
 def screen(asof, tickers, frames, sectors, keep=()):
     """-> (eligible names with sector, dollar_vol, momentum, vol, score_raw; excluded names with a reason; window prices).
     Names in `keep` skip the soft checks (history, price, liquidity) but still need prices and a sector."""
@@ -66,7 +73,7 @@ def screen(asof, tickers, frames, sectors, keep=()):
             reasons[t] = "stale prices"
         elif t not in keep and df.index[0] > min_first:
             reasons[t] = "short history"
-        elif t not in keep and df["close"].iloc[-1] < U["min_price"]:
+        elif t not in keep and traded_close(frames[t], df.index[-1]) < U["min_price"]:
             reasons[t] = "price below min"
         else:
             dollar_vol[t] = (df["close"] * df["volume"]).iloc[-U["dollar_vol_days"]:].mean()

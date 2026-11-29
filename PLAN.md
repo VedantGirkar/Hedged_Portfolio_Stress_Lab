@@ -22,7 +22,7 @@ The 5% reserve holds more than a year of premium at the 3% cap; monthly top-ups 
 
 ## 2. Universe
 
-- **Start date:** 2018-01-02 (user can restart on any date from the dashboard). Price history from 2013 for lookbacks.
+- **Start date:** 2018-01-02. Restart: `START=YYYY-MM-DD uv run backtest.py` builds another start; the dashboard's *Start date* box switches between built ones (saved stress / walk-forward results show only for the start they were run on, `start.txt`). Price history from 2013 for lookbacks.
 - **Point-in-time S&P 500 membership** (free GitHub constituent history — verify coverage first).
 - **100-name universe, rebuilt yearly** on the start-date anniversary:
   1. Index member on that date, ≥ 3 years history, top liquidity (60-day avg dollar volume), large cap (options-liquid).
@@ -162,11 +162,11 @@ The 5% reserve holds more than a year of premium at the 3% cap; monthly top-ups 
 - `validate.py` (not backtest.py: that is past ~500 lines, §12). `uv run validate.py` runs the `[validation.grid]` in config.toml (optimiser Risk parity / HRP / Inverse vol × cov window 126 / 252 × drawdown trigger −10% / −15% × base put ratio 50% / 100% × base strike 90% / 95% = 48) through `backtest.full_run`, saves `data/walkforward/` and prints the report; `--report` reprints it, `--quick` runs 2 combos, `--check` runs the causality check.
 - **One run per combo, every window scored from it.** The engine is causal (decide t, fill t+1), so a combo's value up to Y-end equals a run stopped at Y-end; the training score is `metrics()` on that slice. `--check` confirms it (run cut at 2020-12-31 vs full run).
 - **Option fit is now causal everywhere** (also the default backtest and stress): `options.price` uses `month_fit(d)` = `load_fit(asof=1st of d's month)` instead of the one 2020–26 fit. This fixes the §7 lookahead; 2018–19 still use the 2020 fit (nothing earlier). Phase 7/8 headline numbers moved slightly with it. Rerun 2026-11-27: Full strategy CAGR 13.92%, Sharpe 0.79, max DD −20.99%, hedge cost 2.55%/yr, hedge P&L −1.59%/yr (before: 14.0% / 0.79 / −20.9%, P&L −1.5%); stress: hedged beats unhedged on max drawdown in 17 of 22 runs (before 16).
-- **Pick:** best training Calmar (`[validation] metric`), no tie-break. **OOS curve:** each test year's daily returns of the combo picked at the year before's end, chained. shortcut: switching settings = switching return streams; transition trades not charged.
+- **Pick:** best training Calmar (`[validation] metric`), no tie-break. **OOS curve:** each test year's daily returns of the combo picked at the year before's end, chained. A change of settings at a year end is charged a full round trip of the stock sleeve at 5 bps (0.095% of value, an upper bound) on the first test day (2026-11-28); re-striking the base puts is not (~0.02%).
 - **References** (rebased on the last training day of 2020): best-in-hindsight combo (best whole-period Calmar), the config-defaults combo, SPY. Sensitivity heatmaps = whole-period metric averaged over the other settings (in-sample by design).
 - Grid keys are routed by name: `optimiser` → `full_run(opt=...)`, `cov_window` → `backtest.monthly_targets(window=...)`, `[triggers]` keys → set on the shared TRIG dict for the run and restored, `[hedging]` keys → the cfg overrides.
 - Dashboard: Performance tab, "Walk-forward: out of sample" (curves, OOS metrics, settings chosen each year, sensitivity heatmap with picker). README.md written.
-- **Result (2026-11-27, 48 combos, 15–31 s each):** OOS 2021-01 → 2026-11-24 CAGR 15.35%, vol 13.1%, Sharpe 0.89, max DD −15.2%, Calmar 1.01; SPY 13.18% / 0.61 / −24.5%; best in hindsight (RP, 126d, −10%, 100% @ 95%) 17.05% / 1.03 / −14.5%; config defaults 16.37% / 0.95 / −15.6%. Picks: risk parity 126d −10% 100% every year except 2023 (inverse vol); strike 90% ↔ 95% three times. Whole-period Calmar is flat in every setting but the optimiser (RP 0.65, IV 0.60, HRP 0.56). The walk-forward picks 126d cov every year while config uses 252d: left as is (Calmar difference 0.01).
+- **Result (2026-11-27, 48 combos, 15–31 s each):** OOS 2021-01 → 2026-11-24 CAGR 15.35%, vol 13.1%, Sharpe 0.89, max DD −15.2%, Calmar 1.01; SPY 13.18% / 0.61 / −24.5%; best in hindsight (RP, 126d, −10%, 100% @ 95%) 17.05% / 1.03 / −14.5%; config defaults 16.37% / 0.95 / −15.6%. Picks: risk parity 126d −10% 100% every year except 2023 (inverse vol); strike 90% ↔ 95% three times. Whole-period Calmar is flat in every setting but the optimiser (RP 0.65, IV 0.60, HRP 0.56). The walk-forward picks 126d cov every year, so config now uses 126d too (2026-11-28; was 252d). **With switching costs and 126d defaults (2026-11-28):** OOS CAGR 15.29% (Sharpe, DD, Calmar unchanged); config defaults 15.84% / 0.92 / −15.2% / Calmar 1.04 (252d had a better OOS CAGR, 16.37%, but whole-period Calmar is 0.01 lower). Phase 3–8 result numbers above were run with 252d.
 
 ## 9. Stress engine
 
@@ -361,7 +361,7 @@ Every value below lives in one `config.toml` (read with stdlib `tomllib`). Dashb
 | Use | Window |
 |---|---|
 | Realised vol (risk, triggers) | 20d and 252d; EWMA λ = 0.94 for daily risk |
-| Covariance | 252d, Ledoit-Wolf, returns winsorised at 1%/99% |
+| Covariance | 126d (was 252d until 2026-11-28, see Phase 9), Ledoit-Wolf, returns winsorised at 1%/99% |
 | Momentum | 12-1 (252d skipping last 21d) |
 | Beta | 252d vs SPY |
 | Stress factor betas | 504d ending before stress start |

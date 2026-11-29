@@ -57,6 +57,7 @@ def run_grid(grid):
     """Every combo in grid, saved to data/walkforward/ as they finish (navs.parquet, combos.parquet)."""
     _, _, extra = backtest.variants()
     OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "start.txt").write_text(data.CFG["dates"]["start"])  # the dashboard shows results for this start only
     grid.to_parquet(OUT / "combos.parquet")
     navs = {}
     for n, (i, c) in enumerate(grid.iterrows(), 1):
@@ -81,14 +82,17 @@ def inputs(days):
     return backtest.rf_daily(days), data.load_prices("SPY")["adj_close"].reindex(days).pct_change()
 
 
-def walk_forward(navs, rf, bench, first_test=None, metric=None):
+def walk_forward(navs, rf, bench, first_test=None, metric=None, switch_cost=None):
     """Anchored walk-forward on finished runs (navs: one column per combo, same days).
     -> (picks DataFrame per test year: training end, chosen combo, its training score, test-year return;
         scores DataFrame: training score of every combo, one row per test year;
         oos Series: the chosen combos' test-year returns chained, starting at 1 on the last training day).
-    shortcut: switching combo at a year end just switches return streams; the trades it would take to move between
-    settings, and carrying positions over, are ignored (small: the combos hold the same names)."""
+    A change of combo at a year end costs switch_cost of value on the first test day: by default a full round trip
+    of the stock sleeve at the normal slippage, an upper bound (the combos hold the same names, only weights move).
+    shortcut: re-striking the base puts on a switch is not charged (~0.02% of value: 2 × 3% spread on ~0.3%)."""
     first_test, metric = first_test or V["first_test"], metric or V["metric"]
+    if switch_cost is None:
+        switch_cost = 2 * backtest.COSTS["slippage_bps"] / 1e4 * (1 - backtest.CAP["reserve"])
     years = sorted({y for y in navs.index.year if y >= first_test})
     picks, scores, parts = [], {}, []
     for y in years:
@@ -96,10 +100,13 @@ def walk_forward(navs, rf, bench, first_test=None, metric=None):
         s = train.apply(lambda n: backtest.metrics(n, rf, bench)[metric])
         best = s.idxmax()
         test = navs.loc[navs.index.year <= y, best].iloc[len(train) - 1:]  # last training day + the test year
-        parts.append(test.pct_change().iloc[1:])
+        r = test.pct_change().iloc[1:]
+        cost = switch_cost if picks and best != picks[-1]["combo"] else 0.0
+        r.iloc[0] = (1 + r.iloc[0]) * (1 - cost) - 1
+        parts.append(r)
         scores[y] = s
         picks.append({"test year": y, "train end": train.index[-1], "combo": best, "train " + metric: s[best],
-                      "test return": test.iloc[-1] / test.iloc[0] - 1})
+                      "switch cost": cost, "test return": (1 + r).prod() - 1})
     r = pd.concat(parts)
     oos = pd.concat([pd.Series([1.0], index=[picks[0]["train end"]]), (1 + r).cumprod()])
     return pd.DataFrame(picks).set_index("test year"), pd.DataFrame(scores).T, oos
@@ -139,6 +146,7 @@ def report(navs, grid):
           f"{m} of {len(grid)} combos.\n")
     p = r["picks"]
     show = p.assign(**{"train end": p["train end"].dt.date, f"train {m}": p[f"train {m}"].map("{:.2f}".format),
+                       "switch cost": p["switch cost"].map("{:.2%}".format),
                        "test return": p["test return"].map("{:+.1%}".format)})
     print(show.drop(columns=["combo"]).to_string())
     print(f"\nOut of sample {r['curves'].index[0]:%Y-%m-%d} -> {r['curves'].index[-1]:%Y-%m-%d} "

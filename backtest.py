@@ -141,20 +141,21 @@ def metrics(nav, rf, bench_ret, trades=None):
     b = bench_ret[r.index]
     later = trades[trades["date"] > nav.index[0]] if trades is not None else pd.DataFrame(columns=["notional"])
     turnover = later["notional"].abs().sum() / 2 / nav.mean() / years  # one-way, initial purchase excluded
-    return {
-        "CAGR": cagr,
-        "Volatility": r.std() * np.sqrt(252),
-        "Sharpe": ex.mean() / r.std() * np.sqrt(252),
-        "Sortino": ex.mean() / np.sqrt((ex.clip(upper=0) ** 2).mean()) * np.sqrt(252),
-        "Max drawdown": dd.min(),
-        "Longest drawdown (days)": int(spells.max()),
-        "Calmar": cagr / -dd.min(),
-        "Beta": r.cov(b) / b.var(),
-        "Turnover / yr": turnover,
-        "Costs paid": 0.0 if trades is None else trades["cost"].sum(),
-        "Positive months": (monthly_returns(nav) > 0).mean(),
-        "Final value": nav.iloc[-1],
-    }
+    with np.errstate(divide="ignore", invalid="ignore"):  # flat series (no vol / drawdown) -> inf or NaN, quietly
+        return {
+            "CAGR": cagr,
+            "Volatility": r.std() * np.sqrt(252),
+            "Sharpe": ex.mean() / r.std() * np.sqrt(252),
+            "Sortino": ex.mean() / np.sqrt((ex.clip(upper=0) ** 2).mean()) * np.sqrt(252),
+            "Max drawdown": dd.min(),
+            "Longest drawdown (days)": int(spells.max()),
+            "Calmar": cagr / -dd.min(),
+            "Beta": r.cov(b) / b.var(),
+            "Turnover / yr": turnover,
+            "Costs paid": 0.0 if trades is None else trades["cost"].sum(),
+            "Positive months": (monthly_returns(nav) > 0).mean(),
+            "Final value": nav.iloc[-1],
+        }
 
 
 def spy_from_dividends(days):

@@ -26,6 +26,8 @@ if (ROOT / ".env").exists():
         if "=" in line and not line.lstrip().startswith("#"):
             k, v = line.split("=", 1)
             os.environ.setdefault(k.strip(), v.strip())
+# Another start date for one run, e.g. `START=2020-01-02 uv run backtest.py` (the dashboard picks among built ones)
+CFG["dates"]["start"] = os.environ.get("START", CFG["dates"]["start"])
 DATA = ROOT / "data"
 PRICES = DATA / "prices"
 MEMBERSHIP_URL = ("https://raw.githubusercontent.com/fja05680/sp500/master/"

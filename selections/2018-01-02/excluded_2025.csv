@@ -1,12 +1,13 @@
 ticker,reason
+AMCR,price below min
 ANSS,no prices
 CEG,short history
-CTVA,price below min
 EQR,no prices
 F,price below min
 GEHC,short history
 GEV,short history
 KVUE,short history
+PARA,price below min
 SOLV,short history
 VLTO,short history
 WBA,price below min
@@ -21,7 +22,6 @@ AIZ,illiquid
 AKAM,illiquid
 ALGN,illiquid
 ALLE,illiquid
-AMCR,illiquid
 AME,illiquid
 AOS,illiquid
 APA,illiquid
@@ -57,6 +57,7 @@ CPT,illiquid
 CRL,illiquid
 CSGP,illiquid
 CTRA,illiquid
+CTVA,illiquid
 CZR,illiquid
 DAY,illiquid
 DD,illiquid
@@ -146,7 +147,6 @@ NVR,illiquid
 NWSA,illiquid
 OMC,illiquid
 OTIS,illiquid
-PARA,illiquid
 PAYC,illiquid
 PEG,illiquid
 PFG,illiquid

@@ -53,7 +53,7 @@ max_weight = 0.15          # caps are on total value (stocks + reserve)
 min_weight = 0.01          # below this the name gets no weight
 max_sector = 0.30
 turnover = 0.20            # one-way per monthly rebalance, swaps included; index exits, adds and cap trims are exempt
-cov_window = 252
+cov_window = 126           # picked by the walk-forward in every test year 2021–26 (was 252)
 winsor = 0.01              # returns clipped at 1% / 99% before Ledoit-Wolf
 
 [risk]

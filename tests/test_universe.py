@@ -44,6 +44,14 @@ def test_momentum_offsets():
     assert px.iloc[-1 - universe.U["skip"]] / px.iloc[0] - 1 == 232.0 / 1.0 - 1
 
 
+def test_traded_close_undoes_later_splits():
+    # 4:1 then 10:1 split after day 0: adjusted close 5 traded at 200; a split on or before d is already in the price
+    days = pd.date_range("2018-01-01", periods=4)
+    f = pd.DataFrame({"close": [5.0, 5.0, 5.0, 5.0], "splits": [2.0, 4.0, 0.0, 10.0]}, index=days)
+    assert universe.traded_close(f, days[0]) == 200.0
+    assert universe.traded_close(f, days[3]) == 5.0
+
+
 def test_share_class_twins_keep_liquid_or_held():
     dv = {"GOOG": 5.0, "GOOGL": 9.0, "AAPL": 7.0}
     classes = {"GOOG": "GOOGL"}

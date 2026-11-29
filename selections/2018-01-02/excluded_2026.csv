@@ -1,4 +1,5 @@
 ticker,reason
+AMCR,price below min
 EQR,no prices
 GEV,short history
 KVUE,short history
@@ -20,7 +21,6 @@ AIZ,illiquid
 AKAM,illiquid
 ALGN,illiquid
 ALLE,illiquid
-AMCR,illiquid
 AME,illiquid
 AOS,illiquid
 APA,illiquid
