@@ -72,8 +72,76 @@ def style(fig, height=380):
     return fig
 
 
+def value_text(v, ax):
+    """A y value written the way its axis is: $ (tickprefix), % (tickformat, signed if the axis is) or plain."""
+    tf = ax.tickformat or ""
+    if ax.tickprefix == "$":
+        sign = "-" if v < 0 else ""
+        return f"{sign}${abs(v) / 1e6:,.2f}M" if abs(v) >= 1e6 else f"{sign}${abs(v):,.0f}"
+    if "%" in tf:
+        return f"{v:+.1%}" if "+" in tf else f"{v:.1%}"
+    return f"{v:,.2f}"
+
+
+def spread(ys, gap):
+    """Smallest upward shifts so sorted label heights are at least `gap` apart (keeps the order)."""
+    out, prev = [], None
+    for y in ys:
+        prev = y if prev is None else max(y, prev + gap)
+        out.append(prev)
+    return out
+
+
+def end_labels(fig):
+    """The final value at the end of every line drawn over dates: a dot on the last point and a label beside it, in
+    the line's colour and legend group, so both hide and show with the line. Labels of the lines shown at first are
+    spread apart on each axis so they don't overlap. Skips markers, filled and stacked areas and animated figures."""
+    if fig.frames:
+        return
+    items = []
+    for tr in list(fig.data):
+        if (tr.type != "scatter" or tr.x is None or len(tr.x) < 2 or (tr.mode and "lines" not in tr.mode)
+                or tr.fill not in (None, "none") or tr.stackgroup):
+            continue
+        x = pd.Index(tr.x)
+        y = pd.Series(tr.y, dtype=float).reset_index(drop=True)
+        last = y.last_valid_index()
+        if not pd.api.types.is_datetime64_any_dtype(x) or last is None:
+            continue
+        tr.legendgroup = tr.legendgroup or tr.name or f"line{len(fig.data)}"
+        items.append({"tr": tr, "x": x[last], "y": y[last], "all": y.dropna(), "ax": tr.yaxis or "y"})
+    for ax_name in {it["ax"] for it in items}:
+        ax = fig.layout["yaxis" + ax_name[1:]]
+        mine = [it for it in items if it["ax"] == ax_name]
+        log = ax.type == "log"
+        f = (lambda v: np.log10(max(v, 1e-12))) if log else (lambda v: v)
+        on = sorted([it for it in mine if it["tr"].visible in (None, True)], key=lambda it: it["y"])
+        vals = [f(v) for it in on for v in it["all"]]
+        if vals:
+            gap = (max(vals) - min(vals)) * 0.045
+            for it, h in zip(on, spread([f(it["y"]) for it in on], gap)):
+                it["text_y"] = 10 ** h if log else h
+        for it in mine:
+            tr, color = it["tr"], it["tr"].line.color or T["ink"]
+            common = dict(legendgroup=tr.legendgroup, showlegend=False, visible=tr.visible, hoverinfo="skip",
+                          xaxis=tr.xaxis, yaxis=tr.yaxis, cliponaxis=False)
+            fig.add_trace(go.Scatter(x=[it["x"]], y=[it["y"]], mode="markers", marker=dict(color=color, size=5),
+                                     **common))
+            fig.add_trace(go.Scatter(x=[it["x"]], y=[it.get("text_y", it["y"])], mode="text",
+                                     text=["  " + value_text(it["y"], ax)], textposition="middle right",
+                                     textfont=dict(color=color, size=11), **common))
+    if items:
+        fig.update_layout(margin=dict(r=max(fig.layout.margin.r or 0, 76)))
+
+
+def render(fig):
+    """Every chart goes out through here: end-of-line value labels, then the theme's chart config."""
+    end_labels(fig)
+    st.plotly_chart(fig, width="stretch", config=CHART)
+
+
 def show(fig, height=380):
-    st.plotly_chart(style(fig, height), width="stretch", config=CHART)
+    render(style(fig, height))
 
 
 def pct(x, sign=True):
@@ -239,6 +307,14 @@ tab_set, tab_uni, tab_port, tab_perf, tab_risk, tab_front, tab_hedge, tab_stress
 START = data.CFG["dates"]["start"]
 with backtest.portfolio_settings(dict(SETTINGS[0])):
     MAIN = portfolio.main()  # the main optimiser, as set on the Settings tab
+
+
+# Lines drawn at first on the multi-line charts; the rest start hidden and show when clicked in the legend
+MAIN_LINES = {"Full strategy", "Full + delta hedging", "Full + gamma scalping", "SPY buy & hold"}
+
+
+def shown(name, main=MAIN_LINES):
+    return True if name in main else "legendonly"
 
 
 def strategies(extra):
@@ -642,7 +718,7 @@ with tab_perf:
     st.markdown("<h2>Growth of $1M</h2>", unsafe_allow_html=True)
     log = st.toggle("Log scale", value=False)
     fig = go.Figure([go.Scatter(x=navs.index, y=navs[k], name=k, line=dict(color=c, dash=dash, width=w),
-                                hovertemplate="%{x|%d %b %Y}  $%{y:,.0f}<extra>" + k + "</extra>")
+                                visible=shown(k), hovertemplate="%{x|%d %b %Y}  $%{y:,.0f}<extra>" + k + "</extra>")
                      for k, (c, dash, w) in LINES.items()])
     port_ev = tl[tl["level"] == "Portfolio"]
     MARK = {"3-day": (T["down"], "triangle-down"), "drawdown": (T["down"], "x"), "VIX": (T["core"], "diamond"),
@@ -663,7 +739,7 @@ with tab_perf:
             f"earnings-date source.</p>")
 
     st.markdown("<h2>Drawdown from the previous peak</h2>", unsafe_allow_html=True)
-    fig = go.Figure([go.Scatter(x=navs.index, y=backtest.drawdown(navs[k]), name=k,
+    fig = go.Figure([go.Scatter(x=navs.index, y=backtest.drawdown(navs[k]), name=k, visible=shown(k),
                                 line=dict(color=c, dash=dash, width=w * 0.7),
                                 hovertemplate="%{x|%d %b %Y}  %{y:.1%}<extra>" + k + "</extra>")
                      for k, (c, dash, w) in LINES.items()])
@@ -887,7 +963,7 @@ with tab_risk:
     fig.update_xaxes(range=[nav.index[0], nav.index[-1]])
     fig.update_annotations(font=dict(family=FONT, color=T["muted"], size=13), x=0, xanchor="left")
     fig.update_layout(margin=dict(t=60), legend=dict(y=1.1))
-    st.plotly_chart(fig, width="stretch", config=CHART)
+    render(fig)
     st.html("<p class='note'>EWMA uses λ = 0.94. Sharpe is the past 252 days' return above the T-bill rate over their "
             "volatility, annualised. Beta is against SPY over the past 252 trading days.</p>")
 
@@ -1167,7 +1243,7 @@ with tab_hedge:
     fig.update_yaxes(tickprefix="$")
     fig.update_annotations(font=dict(family=FONT, color=T["muted"], size=13), x=0, xanchor="left")
     fig.update_layout(margin=dict(t=40))
-    st.plotly_chart(fig, width="stretch", config=CHART)
+    render(fig)
     st.html(f"<p class='note'>Delta of −$X means the puts gain about $X/100 for every 1% fall in their underlyings. "
             f"Stock exposure for comparison: about ${(navs[HS] * (1 - backtest.CAP['reserve'])).iloc[-1] / 1e6:,.1f}M "
             f"today.</p>")
@@ -1250,8 +1326,9 @@ with tab_hedge:
                     for k in rows_.index) + "</table>")
         fig = go.Figure([go.Scatter(x=navs.index, y=navs[k], name=k, line=dict(color=c, width=w),
                                     hovertemplate="%{x|%d %b %Y}  $%{y:,.0f}<extra>" + k + "</extra>")
-                         for k, c, w in [(TRIG_V, T["up"], 1.6), (FULL, T["ink"], 2.4)]]
+                         for k, c, w in [(TRIG_V, T["up"], 1.6), (FULL, T["core"], 2.4)]]
                         + [go.Scatter(x=comp_navs.index, y=comp_navs[k], name=k, line=dict(width=1.2, dash="dash"),
+                                      visible="legendonly",
                                       hovertemplate="%{x|%d %b %Y}  $%{y:,.0f}<extra>" + k + "</extra>")
                            for k in comp_navs])
         fig.update_yaxes(tickprefix="$")
@@ -1335,7 +1412,7 @@ with tab_hedge:
         fig.update_yaxes(tickformat=".0%")
         fig.update_annotations(font=dict(family=FONT, color=T["muted"], size=13), x=0, xanchor="left")
         fig.update_layout(margin=dict(t=60), legend=dict(y=1.13))
-        st.plotly_chart(fig, width="stretch", config=CHART)
+        render(fig)
 
         st.markdown("<h2>Does the VIX cap bind?</h2>", unsafe_allow_html=True)
         spy = err[err["ticker"] == "SPY"].groupby("date").agg(ratio=("vix_ratio", "first"), err=("vol_err", "median"))
@@ -1506,7 +1583,7 @@ def replay(h, nav, trades, n, colors, order):
     fig.update_xaxes(range=[0, xmax], tickformat=".0%", row=2, col=2)
     fig.update_yaxes(autorange="reversed", tickmode="array", tickvals=tickers, tickfont=dict(size=10), row=2, col=2)
     fig.update_annotations(font=dict(family=FONT, color=T["muted"], size=13))
-    st.plotly_chart(fig, width="stretch", config=CHART)
+    render(fig)
 
 
 def sector_area(h, n, colors, order):
@@ -1518,7 +1595,7 @@ def sector_area(h, n, colors, order):
     fig.update_yaxes(tickformat=".0%", range=[0, 1])
     style(fig, 460)
     fig.update_layout(hovermode="x unified", margin=dict(t=10, b=90), legend=dict(y=-0.12, yanchor="top"))
-    st.plotly_chart(fig, width="stretch", config=CHART)
+    render(fig)
 
 
 def trade_bubbles(trades, n_end):
@@ -1566,7 +1643,7 @@ def day_pies(h, d, colors, order):
     style(fig, 500)
     fig.update_layout(legend=dict(orientation="h", x=0, y=-0.12, yanchor="top"), margin=dict(t=40, b=90))
     fig.update_annotations(font=dict(family=FONT, color=T["muted"], size=13))
-    st.plotly_chart(fig, width="stretch", config=CHART)
+    render(fig)
 
 
 def sector_flow(h, d0, d, colors, order):
