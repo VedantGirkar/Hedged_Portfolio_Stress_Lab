@@ -171,3 +171,21 @@ def test_spy_below_its_average_logs_one_onset_and_is_off_by_default():
         backtest.run(hist[["A"]], {days[0]: pd.Series({"A": 0.95})}, zero, zero + 15, capital=1000, adjust=adjust)
         got = [(e["decision"], e["fill"]) for e in log if e["trigger"].startswith("SPY <")]
         assert got == want
+
+
+def test_portfolio_settings_restore_and_take_turns():
+    import threading, time
+    import portfolio
+    before = portfolio.P["max_weight"]
+    seen = []
+
+    def run(cap, hold):
+        with backtest.portfolio_settings({"max_weight": cap}):
+            time.sleep(hold)
+            seen.append((cap, portfolio.P["max_weight"]))  # nobody else changed it meanwhile
+
+    a = threading.Thread(target=run, args=(0.10, 0.2))
+    b = threading.Thread(target=run, args=(0.05, 0.0))
+    a.start(); time.sleep(0.05); b.start(); a.join(); b.join()
+    assert seen == [(0.10, 0.10), (0.05, 0.05)]
+    assert portfolio.P["max_weight"] == before

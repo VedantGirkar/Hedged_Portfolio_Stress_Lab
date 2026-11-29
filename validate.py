@@ -114,7 +114,7 @@ def walk_forward(navs, rf, bench, first_test=None, metric=None, switch_cost=None
 
 def default_combo(grid):
     """Id of the combo equal to config.toml's own settings (None if the grid doesn't contain them)."""
-    now = {"optimiser": backtest.portfolio.P["optimiser"].replace("_", " ").capitalize(),
+    now = {"optimiser": backtest.portfolio.main(),
            "cov_window": backtest.portfolio.P["cov_window"]} | backtest.TRIG | hedging.H
     hit = grid[(grid == pd.Series({k: now[k] for k in grid.columns})).all(axis=1)]
     return hit.index[0] if len(hit) else None

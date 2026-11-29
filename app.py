@@ -18,7 +18,7 @@ import stress
 import universe
 import validate
 
-st.set_page_config(page_title="Stress-tested S&P 500 portfolio", layout="wide")
+st.set_page_config(page_title="Portfolio Stress Testing", layout="wide")
 
 THEMES = {
     "dark": dict(bg="#0F1A2B", panel="#16233A", ink="#E9EDF3", muted="#8D9AB0", rule="#24324C",
@@ -52,7 +52,7 @@ T = THEMES["dark" if dark else "light"]
 css = (data.ROOT / "app.css").read_text()
 st.markdown("<style>:root{" + "".join(f"--{k}:{v};" for k, v in T.items()) + "}" + css + "</style>",
             unsafe_allow_html=True)
-left.markdown("<h1>Stress-tested S&P 500 portfolio</h1>"
+left.markdown("<h1>Portfolio Stress Testing</h1>"
               "<p class='subtitle'>How the stocks are chosen, and how they compare with the index</p>",
               unsafe_allow_html=True)
 
@@ -121,19 +121,19 @@ def daily_prices(tickers, start, end):
     return px_.drop(columns="SPY"), px_["SPY"]
 
 
-# Settings tab: dashboard overrides of config.toml, as ((triggers items), (hedging items)). Part of VERSION, so every
-# cached result (performance, risk, frontiers, hedging comparisons, stress) is recomputed for them.
-SETTINGS = st.session_state.get("settings", ((), ()))
+# Settings tab: dashboard overrides of config.toml, as ((portfolio items), (triggers items), (hedging items)). Part of
+# VERSION, so every cached result (performance, risk, frontiers, hedging comparisons, stress) is recomputed for them.
+SETTINGS = st.session_state.get("settings", ((), (), ()))
 VERSION = (tuple((data.ROOT / f).stat().st_mtime for f in ["backtest.py", "portfolio.py", "risk.py", "hedging.py",
                                                              "options.py", "stress.py", "config.toml"]), SETTINGS)
 
 
-@st.cache_data(show_spinner="Running the backtest with these settings (about 40 s)...")
+@st.cache_data(show_spinner="Running every strategy with these settings (about 75 s)...")
 def backtest_runs(start, version):
     """`version` (file times of the engine and config, and the Settings tab's overrides) makes the cache recompute
     after any of them changes."""
-    trig, hedge = (dict(x) for x in version[1])
-    runs, table, extra = backtest.variants(start, trig=trig, hedge=hedge)
+    port, trig, hedge = (dict(x) for x in version[1])
+    runs, table, extra = backtest.variants(start, trig=trig, hedge=hedge, port=port)
     navs = pd.DataFrame({k: nav for k, (nav, _, _) in runs.items()})
     trades = {k: t for k, (_, _, t) in runs.items()}
     return navs, table, trades, extra
@@ -147,13 +147,16 @@ def walk_forward_report(saved_at):
 
 @st.cache_data
 def random_portfolios(start, version):
-    return risk.ef2(backtest_runs(start, version)[3])
+    extra = backtest_runs(start, version)[3]
+    with backtest.portfolio_settings(extra["port"]):  # the Settings tab's caps
+        return risk.ef2(extra)
 
 
 @st.cache_data
 def frontier_on(start, version, date):
     extra = backtest_runs(start, version)[3]
-    return risk.ef1(extra["hist"], extra["path"], backtest.sector_lookup(), date)
+    with backtest.portfolio_settings(extra["port"]):  # the Settings tab's caps and risk lookback
+        return risk.ef1(extra["hist"], extra["path"], backtest.sector_lookup(), date)
 
 
 @st.cache_data
@@ -195,14 +198,15 @@ def hedge_comparison(start, version):
 
 
 @st.cache_data(show_spinner="Running the full strategy up to the injection day (about a minute)...")
-def stress_base(start, version, day):
-    return stress.saved(backtest_runs(start, version)[3], day)
+def stress_base(start, version, day, names):
+    return stress.saved(backtest_runs(start, version)[3], day, names)
 
 
-@st.cache_data(show_spinner="Running the scenario through the full strategy (about 4 s a path)...")
-def stress_run(start, version, day, sp, paths):
-    """One scenario: (stress.scenario result, fans {variant: percentiles} or None, path summaries or None)."""
-    extra, base = backtest_runs(start, version)[3], stress_base(start, version, day)
+@st.cache_data(show_spinner="Running the scenario through the chosen strategies (about 2 s a path each)...")
+def stress_run(start, version, day, sp, paths, names):
+    """One scenario for the strategies in `names`: (stress.scenario result, fans {variant: percentiles} or None,
+    path summaries or None)."""
+    extra, base = backtest_runs(start, version)[3], stress_base(start, version, day, names)
     res = stress.scenario(extra, base, sp)
     if not paths:
         return res, None, None
@@ -228,12 +232,133 @@ def option_model(version):
 banner = st.empty()  # always there, so the tabs below keep their place (and the open tab) when it fills
 if any(SETTINGS):
     banner.info("Custom settings are on: " + ", ".join(f"{k} = {v}" for part in SETTINGS for k, v in part) +
-            ". Performance, Risk, Frontiers, Hedging and the stress builder use them. Change or reset them on the "
+            ". Every strategy and tab uses them, except the saved stress presets and the walk-forward. Change or reset them on the "
             "Settings tab.", icon=":material/tune:")
-tab_uni, tab_port, tab_perf, tab_risk, tab_front, tab_hedge, tab_stress, tab_set, tab_data = st.tabs(
-    ["Universe", "Portfolio", "Performance", "Risk", "Frontiers", "Hedging", "Stress", "Settings", "Market data"])
+tab_set, tab_uni, tab_port, tab_perf, tab_risk, tab_front, tab_hedge, tab_stress, tab_data = st.tabs(
+    ["Settings", "Universe", "Portfolio", "Performance", "Risk", "Frontiers", "Hedging", "Stress", "Market data"])
 START = data.CFG["dates"]["start"]
-MAIN = portfolio.P["optimiser"].replace("_", " ").capitalize()
+with backtest.portfolio_settings(dict(SETTINGS[0])):
+    MAIN = portfolio.main()  # the main optimiser, as set on the Settings tab
+
+
+def strategies(extra):
+    """Every strategy with daily weights, the Full strategy first: the hedged ones, the triggered one, the optimisers."""
+    return [*extra["full_strategies"], extra["trigger_variant"], *OPTS]
+
+
+# ---------- Settings tab ----------
+# (section, key, label, kind, help). kind: pct (shown ×100), num, int, bool, or a list of choices.
+OPT_KEYS = {k.lower().replace(" ", "_"): k for k in portfolio.OPTIMISERS}  # config value -> display name
+SETTING_FIELDS = [
+    ("portfolio", "optimiser", "Optimiser (main strategy and the strategies built on it)", list(OPT_KEYS), None),
+    ("portfolio", "max_weight", "Max weight per stock (%)", "pct", "On total value"),
+    ("portfolio", "max_sector", "Max weight per sector (%)", "pct", None),
+    ("portfolio", "min_weight", "Min weight per stock (%)", "pct", "Below this a name gets no weight"),
+    ("portfolio", "turnover", "Max one-way turnover per monthly rebalance (%)", "pct", "Swaps count; exits and adds don't"),
+    ("portfolio", "cov_window", "Risk lookback (trading days)", "int", "Covariance window for the weights"),
+    ("triggers", "port_3d", "3-day portfolio return at or below (%)", "pct",
+     "Emergency rebalance on recent volatility, and a SPY put spread in the hedged strategies"),
+    ("triggers", "drawdown", "Drawdown from peak at or beyond (%)", "pct",
+     "Same as the 3-day trigger, plus part of the stocks moved to cash"),
+    ("triggers", "vix", "VIX above", "num", "Tighter caps while on, and a SPY put spread when it starts"),
+    ("triggers", "rv_ratio", "20-day vol above × its 1-year vol", "num", "Same as the VIX trigger"),
+    ("triggers", "spy_dma", "SPY below its N-day average (0 = off)", "int",
+     "Catches slow falls: buys a SPY put spread when SPY first closes below the average"),
+    ("triggers", "cooldown", "Cooldown between portfolio fires (trading days)", "int", None),
+    ("triggers", "derisk", "Stocks moved to cash on the drawdown trigger (%)", "pct", None),
+    ("triggers", "reentry_vix", "Buy back from cash only when VIX is below", "num", None),
+    ("triggers", "tight_max_weight", "Tight cap per stock while VIX / vol is on (%)", "pct", None),
+    ("triggers", "tight_max_sector", "Tight cap per sector while VIX / vol is on (%)", "pct", None),
+    ("triggers", "stock_level", "Single-stock trims", "bool", "Off by default: they cost a lot of return"),
+    ("triggers", "stock_3d", "Stock 3-day return at or below (%)", "pct", "Only with single-stock trims on"),
+    ("hedging", "base_moneyness", "Base put strike (% of SPY)", "pct", "90 = 10% out of the money"),
+    ("hedging", "base_ratio", "Base put size (× beta-adjusted stocks)", "num", "0 = no base puts"),
+    ("hedging", "topup_ratio", "Trigger put spread size (× beta-adjusted stocks)", "num", "0 = no top-ups"),
+    ("hedging", "budget", "Premium budget (% of value per 12 months)", "pct", None),
+    ("hedging", "monetise", "Sell puts this far in the money (%)", "pct", None),
+    ("hedging", "stock_min_score", "Single-stock put spread: at-risk score at least", "num", None),
+    ("delta", "delta_target", "Target market exposure (× beta-adjusted stocks)", "num",
+     "SPY shares keep stocks + puts + shares at this; 1.0 = only offset the puts"),
+    ("delta", "delta_band", "Re-hedge band (% of stock value)", "pct", "Trade only when this far off target"),
+    ("gamma", "gamma_band", "Re-hedge band (% of stock value)", "pct", "Trade only when the puts' delta drifted this far"),
+]
+SECTIONS = [("Portfolio", "portfolio", "Every strategy: the optimisers, triggers and hedged ones. Which names are "
+             "held each month is fixed by the saved yearly universes (target holdings, swaps and adds can't change "
+             "here)."),
+            ("Triggers", "triggers", "Risk parity + triggers and the three hedged strategies."),
+            ("Hedge", "hedging", "The three hedged strategies."),
+            ("Full + delta hedging", "delta", None), ("Full + gamma scalping", "gamma", None)]
+CONFIG = {"portfolio": portfolio.P, "triggers": backtest.TRIG, "hedging": hedging.H}
+SECTION_OF = {"portfolio": "portfolio", "triggers": "triggers", "hedging": "hedging", "delta": "hedging",
+              "gamma": "hedging"}  # form section -> config section
+
+
+def to_widget(kind, v):
+    return round(v * 100, 4) if kind == "pct" else float(v) if kind == "num" else v
+
+
+def from_widget(kind, v, like):
+    v = v / 100 if kind == "pct" else v
+    return int(v) if isinstance(like, int) and not isinstance(like, bool) else v
+
+
+def load_settings(values):
+    """Preset buttons: put `values` ({config section: {key: value}}) into the form's widgets (runs before they render)."""
+    for sec, key, _, kind, _ in SETTING_FIELDS:
+        st.session_state[f"set_{key}"] = to_widget(kind, values[SECTION_OF[sec]][key])
+
+
+def defaults():
+    return {k: dict(v) for k, v in CONFIG.items()}
+
+
+def reset_settings():
+    load_settings(defaults())
+    st.session_state["settings"] = ((), (), ())
+
+
+with tab_set:
+    st.markdown("<h2>Settings</h2><p class='lede'>Change the portfolio rules, triggers and hedges, then run. Every "
+                "strategy is recomputed with them, and every tab (Performance, Portfolio, Risk, Frontiers, Hedging and "
+                "the stress builder) shows the new results. The first run of a new combination takes about 75 s, then "
+                "it is cached. config.toml is not changed; Reset goes back to the defaults. Settings tuned by trying "
+                "them on 2018–2026 are in-sample: the walk-forward is the honest test.</p>", unsafe_allow_html=True)
+    now = {sec: dict(CONFIG[sec]) | dict(over) for sec, over in zip(CONFIG, SETTINGS)}
+    sensitive = defaults()
+    sensitive["triggers"] |= hedging.VARIANTS["Sensitive triggers"]["triggers"]
+    a, b, c, _ = st.columns([1, 1.6, 1, 3])
+    a.button("Defaults", on_click=load_settings, args=(defaults(),), help="Fill the form with config.toml")
+    b.button("Sensitive triggers", on_click=load_settings, args=(sensitive,),
+             help="3-day −3%, drawdown −7%, VIX 25, vol 1.5×, cooldown 3, SPY below its 200-day average")
+    c.button("Reset", on_click=reset_settings, help="Back to the defaults and rerun")
+    with st.form("settings_form"):
+        for title, sec, note in SECTIONS:
+            st.markdown(f"<h3>{title}</h3>" + (f"<p class='note'>{note}</p>" if note else ""), unsafe_allow_html=True)
+            cols = st.columns(3)
+            for i, (_, key, label, kind, help_) in enumerate(f for f in SETTING_FIELDS if f[0] == sec):
+                k = f"set_{key}"
+                if k not in st.session_state:
+                    st.session_state[k] = to_widget(kind, now[SECTION_OF[sec]][key])
+                col = cols[i % 3]
+                if kind == "bool":
+                    col.toggle(label, key=k, help=help_)
+                elif isinstance(kind, list):
+                    col.selectbox(label, kind, key=k, help=help_, format_func=lambda x: OPT_KEYS.get(x, x))
+                elif kind == "int":
+                    col.number_input(label, min_value=0, step=1, key=k, help=help_)
+                else:
+                    col.number_input(label, step=0.5 if kind == "pct" else 0.05, format="%.2f", key=k, help=help_)
+        run_settings = st.form_submit_button("Run with these settings", icon=":material/play_arrow:")
+    if run_settings:
+        new = {sec: {} for sec in CONFIG}
+        for sec, key, _, kind, _ in SETTING_FIELDS:
+            base_v = CONFIG[SECTION_OF[sec]][key]
+            v = from_widget(kind, st.session_state[f"set_{key}"], base_v)
+            if v != base_v and not (isinstance(v, float) and abs(v - base_v) < 1e-9):
+                new[SECTION_OF[sec]][key] = v
+        st.session_state["settings"] = tuple(tuple(sorted(new[sec].items())) for sec in CONFIG)
+        st.rerun()
+
 OPTS = list(portfolio.OPTIMISERS)
 
 # ---------- Universe tab ----------
@@ -487,25 +612,27 @@ with tab_perf:
     navs, table, trades, extra = backtest_runs(START, VERSION)
     LINES = {"SPY buy & hold": (T["muted"], "dot", 1.8), "Core 10 buy & hold": (T["rule"], "solid", 1.4),
              "Core 10 monthly rebalance": (T["standby"], "solid", 1.6)}
-    LINES |= {k: (T["core"] if k == MAIN else T["standby"], "solid" if k == MAIN else "dash", 2.6 if k == MAIN else 1.2)
-              for k in OPTS}
-    TRIG_V, tl = extra["trigger_variant"], extra["triggers"]
-    LINES[TRIG_V] = (T["up"], "solid", 2.0)
-    FULL = extra["full_variant"]
-    LINES[FULL] = (T["ink"], "solid", 2.2)
+    LINES |= {k: (T["standby"], "solid" if k == MAIN else "dash", 1.6 if k == MAIN else 1.0) for k in OPTS}
+    TRIG_V, FULL = extra["trigger_variant"], extra["full_variant"]
+    tl = extra["full_triggers"]  # the Full strategy's own trigger log (it reads its own value)
+    LINES[TRIG_V] = (T["up"], "solid", 1.8)
+    LINES |= {"Full + delta hedging": (T["ink"], "solid", 1.6), "Full + gamma scalping": (T["ink"], "dash", 1.6)}
+    LINES[FULL] = (T["core"], "solid", 2.8)  # the strategy this dashboard is about: drawn last, on top
     cap, reserve = backtest.CAP["total"], backtest.CAP["reserve"]
     fv = table["Final value"] / 1e6
     st.markdown(
         f"<p class='story'>${cap / 1e6:.0f}M invested on <b>{long_date(navs.index[0])}</b> was worth "
-        f"<b class='core'>${fv[MAIN]:.2f}M</b> with {MAIN.lower()} weights by "
-        f"<b>{long_date(navs.index[-1])}</b>, against <b>${fv['SPY buy & hold']:.2f}M</b> in SPY and "
-        f"<b>${fv['Core 10 monthly rebalance']:.2f}M</b> in the original core 10.</p>"
+        f"<b class='core'>${fv[FULL]:.2f}M</b> with the {FULL.lower()} by "
+        f"<b>{long_date(navs.index[-1])}</b> (max drawdown {pct(table.at[FULL, 'Max drawdown'])}), against "
+        f"<b>${fv['SPY buy & hold']:.2f}M</b> in SPY (max drawdown {pct(table.at['SPY buy & hold', 'Max drawdown'])}) "
+        f"and <b>${fv[MAIN]:.2f}M</b> with plain {MAIN.lower()} weights and no triggers or hedges.</p>"
         f"<p class='lede'>The core portfolios hold {1 - reserve:.0%} in stocks and {reserve:.0%} in cash earning the "
         f"3-month T-bill rate (the future hedge reserve); SPY is 100% invested. Trades fill at the close the day after "
         f"each decision, with {backtest.COSTS['slippage_bps']} bps slippage ({backtest.COSTS['slippage_bps_stress']} bps "
         f"when VIX is above {backtest.COSTS['stress_vix']}). The five optimisers hold the same names each month (up to "
         f"{portfolio.P['target_holdings']}, with standby swaps and a yearly universe refresh); only the weights differ. "
-        f"<b>{TRIG_V}</b> adds the triggers: emergency rebalances on sharp falls, cash on a 10% drawdown, tighter caps "
+        f"<b>{TRIG_V}</b> adds the triggers: emergency rebalances on sharp falls, cash on a "
+        f"{-(backtest.TRIG | extra['trig'])['drawdown']:.0%} drawdown, tighter caps "
         f"when VIX or volatility spikes" + (", and trims of single stocks that break down." if (backtest.TRIG | extra["trig"])["stock_level"]
                                             else ". Single-stock trims are switched off: they cost more return than they saved.")
         + f" <b>{FULL}</b> adds the hedge book on top: always-on SPY puts, put spreads on triggers and on large risky "
@@ -519,19 +646,21 @@ with tab_perf:
                      for k, (c, dash, w) in LINES.items()])
     port_ev = tl[tl["level"] == "Portfolio"]
     MARK = {"3-day": (T["down"], "triangle-down"), "drawdown": (T["down"], "x"), "VIX": (T["core"], "diamond"),
-            "20d vol": (T["core"], "diamond-open"), "re-entry": (T["up"], "triangle-up")}
+            "20d vol": (T["core"], "diamond-open"), "SPY <": (T["down"], "triangle-down-open"),
+            "re-entry": (T["up"], "triangle-up")}
     for key, (c, sym) in MARK.items():
         ev = port_ev[port_ev["trigger"].str.startswith(key)]
         if len(ev):
-            fig.add_trace(go.Scatter(x=ev["fill"], y=navs[TRIG_V][ev["fill"]], mode="markers", name=ev["trigger"].iloc[0],
+            fig.add_trace(go.Scatter(x=ev["fill"], y=navs[FULL][ev["fill"]], mode="markers", name=ev["trigger"].iloc[0],
                                      marker=dict(color=c, symbol=sym, size=9, line=dict(width=1, color=T["ink"])),
                                      customdata=ev[["action"]], legendgroup="triggers",
                                      hovertemplate="%{x|%d %b %Y}  %{customdata[0]}<extra>" + ev["trigger"].iloc[0] + "</extra>"))
     fig.update_yaxes(tickprefix="$", type="log" if log else "linear")
     show(fig, 540)
-    st.html(f"<p class='note'>Markers sit on the {TRIG_V.lower()} line on the day each action filled (decided at the "
-            f"previous close). Every event is in the trigger log below. {FULL} has its own trigger dates (its value "
-            f"differs) and buys a put spread on each onset; the earnings trigger needs an earnings-date source.</p>")
+    st.html(f"<p class='note'>Markers sit on the {FULL.lower()} line on the day each action filled (decided at the "
+            f"previous close); each onset also buys a SPY put spread. Every event is in the trigger log below. The other "
+            f"triggered strategies read their own value, so their dates differ a little. The earnings trigger needs an "
+            f"earnings-date source.</p>")
 
     st.markdown("<h2>Drawdown from the previous peak</h2>", unsafe_allow_html=True)
     fig = go.Figure([go.Scatter(x=navs.index, y=backtest.drawdown(navs[k]), name=k,
@@ -555,7 +684,7 @@ with tab_perf:
             + "</table>")
 
     st.markdown("<h2>Monthly returns</h2>", unsafe_allow_html=True)
-    pick = st.segmented_control("Portfolio", list(navs), default=MAIN, key="heat") or MAIN
+    pick = st.segmented_control("Portfolio", list(navs), default=FULL, key="heat") or FULL
     mr = backtest.monthly_returns(navs[pick])
     grid = mr.groupby([mr.index.year, mr.index.month]).first().unstack()
     yearly = navs[pick].resample("YE").last()
@@ -575,7 +704,7 @@ with tab_perf:
     st.html("<p class='note'>The Year column runs from the first day for the first year and to the last price for "
             "the latest one.</p>")
 
-    with st.expander(f"Trigger log, {TRIG_V.lower()} ({len(port_ev)} portfolio, {len(tl) - len(port_ev)} stock events)"):
+    with st.expander(f"Trigger log, {FULL.lower()} ({len(port_ev)} portfolio, {len(tl) - len(port_ev)} stock events)"):
         st.dataframe(tl.assign(decision=tl["decision"].dt.date, fill=tl["fill"].dt.date), hide_index=True,
                      width="stretch", column_config={"decision": "Decided", "fill": "Filled", "level": "Level",
                                                      "trigger": "Trigger", "ticker": "Ticker", "action": "Action"})
@@ -675,11 +804,12 @@ with tab_perf:
 # ---------- Portfolio tab ----------
 with tab_port:
     navs, table, trades, extra = backtest_runs(START, VERSION)
-    v = st.segmented_control("Weights", OPTS, default=MAIN, key="port_v") or MAIN
+    FULL = extra["full_variant"]
+    v = st.segmented_control("Strategy", strategies(extra), default=FULL, key="port_v") or FULL
     w = extra["weights"][v]
     held = pd.Series({f: len(h) for f, (_, h) in extra["path"].items()})
     log = extra["log"]
-    P_ = portfolio.P
+    P_ = portfolio.P | extra["port"]  # with the Settings tab's overrides
     st.markdown(
         f"<p class='lede'>Every optimiser holds the same names: the core 10 at the start, then each month names that "
         f"left the index are sold, up to {P_['max_swaps']} holdings are swapped for a standby scoring at least "
@@ -732,7 +862,7 @@ with tab_port:
 # ---------- Risk tab ----------
 with tab_risk:
     navs, table, trades, extra = backtest_runs(START, VERSION)
-    v = st.segmented_control("Portfolio", list(navs), default=MAIN, key="risk_v") or MAIN
+    v = st.segmented_control("Portfolio", list(navs), default=extra["full_variant"], key="risk_v") or extra["full_variant"]
     nav = navs[v]
 
     st.markdown("<h2>Rolling volatility, Sharpe and beta</h2>", unsafe_allow_html=True)
@@ -792,12 +922,14 @@ with tab_risk:
                 f"{lv:.0%} VaR.</p>")
     with b:
         st.markdown("<h2>Where the risk comes from</h2>", unsafe_allow_html=True)
-        if v in OPTS:
+        if v in extra["weights"]:
             fills = list(extra["path"])
             f = st.select_slider("Rebalance", fills, value=fills[-1], format_func=lambda d: f"{d:%b %Y}", key="rc_d")
             d, held_ = extra["path"][f]
-            wt = extra["targets"][v][f]
-            cov = portfolio.covariance(portfolio.returns_window(extra["hist"], d, list(wt.index)))
+            wt = extra["weights"][v].loc[:f].iloc[-1]  # stocks held after that day's trades (puts and cash left out)
+            wt = wt[wt > 1e-6]
+            with backtest.portfolio_settings(extra["port"]):  # the Settings tab's risk lookback
+                cov = portfolio.covariance(portfolio.returns_window(extra["hist"], d, list(wt.index)))
             rc = portfolio.risk_contributions(wt, cov).sort_values()
             fig = go.Figure([go.Bar(y=rc.index, x=wt[rc.index] / wt.sum(), orientation="h", name="Share of stocks",
                                     marker=dict(color=T["standby"])),
@@ -805,10 +937,14 @@ with tab_risk:
             fig.update_layout(barmode="group")
             fig.update_xaxes(tickformat=".0%")
             show(fig, max(340, 22 * len(rc)))
+            st.html("<p class='note'>The stocks actually held after that rebalance's trades, and each one's share of "
+                    "the stock sleeve's variance (risk lookback from the decision day). The puts and cash are left out: "
+                    "for the hedged strategies they cut the total risk but don't change where the stock risk comes "
+                    "from.</p>")
         else:
-            st.info("Pick one of the five optimisers to see risk contributions.")
+            st.info("Pick a strategy (not a buy & hold baseline) to see where its risk comes from.")
 
-    if v in OPTS:
+    if v in extra["weights"]:
         st.markdown("<h2>With and without rebalancing</h2>", unsafe_allow_html=True)
         opts = list(nav.index[::5]) + ([nav.index[-1]] if (len(nav) - 1) % 5 else [])
         d0, d1 = st.select_slider("Compare from / to", opts, value=(opts[0], opts[-1]),
@@ -836,7 +972,7 @@ with tab_front:
     st.markdown("<h2>EF1: the holdings on a date</h2>", unsafe_allow_html=True)
     a, b, c = st.columns([3, 1, 1], vertical_alignment="bottom")
     fills = list(extra["path"])
-    v = b.selectbox("Actual weights", OPTS, index=OPTS.index(MAIN), key="ef1_v")
+    v = b.selectbox("Actual weights", strategies(extra), key="ef1_v")
     animate = c.toggle("Animate over time", value=False, key="ef1_anim",
                        help="Computes the frontier at every rebalance (about a minute the first time, then cached)")
 
@@ -907,9 +1043,12 @@ with tab_front:
     st.markdown("<h2>EF2: against random portfolios</h2>", unsafe_allow_html=True)
     with st.spinner("Simulating random portfolios..."):
         rand, strat, pctl = random_portfolios(START, VERSION)
-    st.markdown(f"<p class='story'><b class='core'>{MAIN}</b> beats <b>{pctl.at[MAIN, 'Sharpe beats']:.0%}</b> of "
-                f"{len(rand):,} random portfolios on Sharpe and <b>{pctl.at[MAIN, 'Max DD beats']:.0%}</b> on maximum "
-                f"drawdown.</p>", unsafe_allow_html=True)
+    real = table.loc[extra["full_strategies"]]  # the engine runs, with costs, triggers and hedges
+    FULL = extra["full_variant"]
+    st.markdown(f"<p class='story'>The <b class='core'>{FULL.lower()}</b> beats "
+                f"<b>{(rand['Sharpe'] < real.at[FULL, 'Sharpe']).mean():.0%}</b> of {len(rand):,} random portfolios on "
+                f"Sharpe and <b>{(rand['Max drawdown'] < real.at[FULL, 'Max drawdown']).mean():.0%}</b> on maximum "
+                f"drawdown, with its real costs against randoms that trade for free.</p>", unsafe_allow_html=True)
     spy = table.loc["SPY buy & hold"]
     fig = go.Figure([
         go.Scatter(x=rand["Volatility"], y=rand["CAGR"], mode="markers", name="Random portfolios",
@@ -922,6 +1061,9 @@ with tab_front:
                                size=11, symbol=["diamond" if k == "Equal-weight universe" else "star" for k in strat.index])),
         go.Scatter(x=[spy["Volatility"]], y=[spy["CAGR"]], mode="markers+text", text=["SPY"], textposition="top center",
                    name="SPY", marker=dict(color=T["ink"], size=10, symbol="square")),
+        go.Scatter(x=real["Volatility"], y=real["CAGR"], mode="markers+text", text=real.index, name="Hedged strategies",
+                   textposition="bottom center",
+                   marker=dict(color=T["core"], size=14, symbol="circle", line=dict(color=T["ink"], width=1.5))),
     ])
     fig.update_xaxes(tickformat=".0%", title="Volatility")
     fig.update_yaxes(tickformat=".0%", title="CAGR")
@@ -929,6 +1071,11 @@ with tab_front:
     show(fig, 520)
     st.html("<table class='tbl'><tr><th>Weights</th><th class='num'>CAGR</th><th class='num'>Sharpe</th>"
             "<th class='num'>Max drawdown</th><th class='num'>Beats on Sharpe</th><th class='num'>Beats on max DD</th></tr>"
+            + "".join(f"<tr><td>{k} (engine run)</td><td class='num'>{pct(real.at[k, 'CAGR'])}</td>"
+                      f"<td class='num'>{real.at[k, 'Sharpe']:.2f}</td><td class='num'>{pct(real.at[k, 'Max drawdown'])}</td>"
+                      f"<td class='num'>{(rand['Sharpe'] < real.at[k, 'Sharpe']).mean():.0%}</td>"
+                      f"<td class='num'>{(rand['Max drawdown'] < real.at[k, 'Max drawdown']).mean():.0%}</td></tr>"
+                      for k in real.index)
             + "".join(f"<tr><td>{k}</td><td class='num'>{pct(strat.at[k, 'CAGR'])}</td>"
                       f"<td class='num'>{strat.at[k, 'Sharpe']:.2f}</td><td class='num'>{pct(strat.at[k, 'Max drawdown'])}</td>"
                       f"<td class='num'>{pctl.at[k, 'Sharpe beats']:.0%}</td><td class='num'>{pctl.at[k, 'Max DD beats']:.0%}</td></tr>"
@@ -937,21 +1084,27 @@ with tab_front:
             f"from that year's 100-name universe, with random weights under the same caps and the same "
             f"{backtest.CAP['reserve']:.0%} cash reserve (seed {data.CFG['seed']}). Randoms and strategies go through the "
             f"same frictionless simulator (no costs, no turnover limit), so the numbers here differ slightly from the "
-            f"Performance tab. SPY is the engine run. The diamond holds every name in that year's universe at equal weight. The universe is sector-balanced, which is why the median random "
+            f"Performance tab. SPY and the hedged strategies (large circles) are engine runs, with costs: their triggers "
+            f"and puts can't be replayed in the frictionless simulator. The diamond holds every name in that year's universe at equal weight. The universe is sector-balanced, which is why the median random "
             f"portfolio ({pct(rand['CAGR'].median())} CAGR) trails SPY over a period led by large tech.</p>")
 
 # ---------- Hedging tab ----------
 with tab_hedge:
-    HG = hedging.H | extra["hedge_cfg"]
-    hlog, hbook, hdaily = extra["hedge_log"], extra["hedge_book"], extra["hedge_daily"]
-    hs = hedging.summary(hlog, hdaily, navs[FULL])
+    HS = st.segmented_control("Strategy", extra["full_strategies"], default=FULL, key="hedge_s") or FULL
+    HG = hedging.H | extra["hedge_cfg"] | backtest.FULL_STRATEGIES[HS]
+    hlog, hbook, hdaily = extra["hedge_runs"][HS]
+    hs = hedging.summary(hlog, hdaily, navs[HS])
+    ov = {"delta": f" Its SPY overlay (delta hedging to {HG['delta_target']:g}× exposure, {HG['delta_band']:.0%} band) "
+                   f"made <b>${hs['overlay P&L'] / 1e3:,.0f}k</b> of that.",
+          "gamma": f" Its SPY overlay (gamma scalping, {HG['gamma_band']:.0%} band) made "
+                   f"<b>${hs['overlay P&L'] / 1e3:,.0f}k</b> of that."}.get(HG["overlay"], "")
     st.markdown(
-        f"<h2>Hedge book</h2><p class='story'>Over the backtest the puts cost <b>${hs['premium paid'] / 1e3:,.0f}k</b> "
-        f"and paid back <b>${hs['received'] / 1e3:,.0f}k</b>: "
+        f"<h2>Hedge book</h2><p class='story'>Over the backtest the {HS.lower()}'s puts cost "
+        f"<b>${hs['premium paid'] / 1e3:,.0f}k</b> and paid back <b>${hs['received'] / 1e3:,.0f}k</b>: "
         f"a net hedge P&L of <b class='core'>{pct(hs['P&L / yr of avg value'])}</b> a year of average value, after "
-        f"${hs['costs'] / 1e3:,.0f}k of bid-ask and commissions on buys and sells. "
-        f"Max drawdown {pct(table.at[TRIG_V, 'Max drawdown'])} → <b>{pct(table.at[FULL, 'Max drawdown'])}</b>, "
-        f"CAGR {pct(table.at[TRIG_V, 'CAGR'])} → <b>{pct(table.at[FULL, 'CAGR'])}</b> against {TRIG_V.lower()}.</p>"
+        f"${hs['costs'] / 1e3:,.0f}k of bid-ask and commissions on buys and sells.{ov} "
+        f"Max drawdown {pct(table.at[TRIG_V, 'Max drawdown'])} → <b>{pct(table.at[HS, 'Max drawdown'])}</b>, "
+        f"CAGR {pct(table.at[TRIG_V, 'CAGR'])} → <b>{pct(table.at[HS, 'CAGR'])}</b> against {TRIG_V.lower()}.</p>"
         f"<p class='lede'>Puts only, priced with the model below (European, model-priced: real American puts cost a "
         f"little more). <b>Base:</b> SPY {1 - HG['base_moneyness']:.0%} out-of-the-money puts on {HG['base_ratio']:.0%} of "
         f"beta-adjusted stock exposure, bought at each monthly rebalance into the next monthly expiry. <b>Top-up:</b> a SPY "
@@ -967,7 +1120,7 @@ with tab_hedge:
             "Hedge cost / yr": pct, "Hedge P&L / yr": pct}
     st.html("<table class='tbl'><tr><th>Variant</th>" + "".join(f"<th class='num'>{c}</th>" for c in cols) + "</tr>"
             + "".join(f"<tr><td>{k}</td>" + "".join(f"<td class='num'>{hfmt[c](table.at[k, c])}</td>" for c in cols)
-                      + "</tr>" for k in [MAIN, TRIG_V, FULL]) + "</table>")
+                      + "</tr>" for k in [MAIN, TRIG_V, *extra["full_strategies"]]) + "</table>")
 
     st.markdown("<h2>Premium budget used</h2>", unsafe_allow_html=True)
     used = hdaily["spent_12m"] / hdaily["total"]
@@ -1016,7 +1169,7 @@ with tab_hedge:
     fig.update_layout(margin=dict(t=40))
     st.plotly_chart(fig, width="stretch", config=CHART)
     st.html(f"<p class='note'>Delta of −$X means the puts gain about $X/100 for every 1% fall in their underlyings. "
-            f"Stock exposure for comparison: about ${(navs[FULL] * (1 - backtest.CAP['reserve'])).iloc[-1] / 1e6:,.1f}M "
+            f"Stock exposure for comparison: about ${(navs[HS] * (1 - backtest.CAP['reserve'])).iloc[-1] / 1e6:,.1f}M "
             f"today.</p>")
 
     st.markdown("<h2>Open puts on one day</h2>", unsafe_allow_html=True)
@@ -1093,7 +1246,7 @@ with tab_hedge:
         st.html("<table class='tbl'><tr><th>Variant</th>" + "".join(f"<th class='num'>{c}</th>" for c in cols)
                 + "<th class='num'>Max budget used</th></tr>" + "".join(
                     f"<tr><td>{k}</td>" + "".join(f"<td class='num'>{hfmt[c](rows_.at[k, c])}</td>" for c in cols)
-                    + f"<td class='num'>{pct(comp.at[k, 'Budget used (max)'], False) if k in comp.index else pct(hedging.budget_check(hlog), False) if k == FULL else '–'}</td></tr>"
+                    + f"<td class='num'>{pct(comp.at[k, 'Budget used (max)'], False) if k in comp.index else pct(hedging.budget_check(extra['hedge_runs'][FULL][0]), False) if k == FULL else '–'}</td></tr>"
                     for k in rows_.index) + "</table>")
         fig = go.Figure([go.Scatter(x=navs.index, y=navs[k], name=k, line=dict(color=c, width=w),
                                     hovertemplate="%{x|%d %b %Y}  $%{y:,.0f}<extra>" + k + "</extra>")
@@ -1200,20 +1353,25 @@ with tab_hedge:
                 + " Prices are European and model-based: real American puts cost a little more.</p>")
 
 # ---------- Stress tab ----------
+STRESS_LINES = {"Full strategy": (T["core"], "solid", 2.4), "Full + delta hedging": (T["ink"], "solid", 1.8),
+                "Full + gamma scalping": (T["ink"], "dash", 1.8), "SPY": (T["muted"], "dot", 1.2)}
+
+
 def stress_chart(nv, n, fans=None):
-    """Values from the injection day as multiples of it: hedged, unhedged, SPY; the Monte Carlo fan of the hedged
-    strategy when given; a dashed line where the stress ends."""
+    """Values from the injection day as multiples of it, for each strategy run and SPY; the Monte Carlo fan of the
+    first strategy when given; a dashed line where the stress ends."""
     rel = nv / nv.iloc[0]
     fig = go.Figure()
-    if fans is not None:
-        f = fans[stress.VARIANT[True]]
+    if fans:
+        first = next(iter(fans))
+        f = fans[first]
         for lo, hi, a in [(0.05, 0.95, 0.15), (0.25, 0.75, 0.3)]:
             fig.add_trace(go.Scatter(x=list(f.index) + list(f.index[::-1]), y=list(f[hi]) + list(f[lo][::-1]),
                                      fill="toself", fillcolor=T["core"], opacity=a, line=dict(width=0), hoverinfo="skip",
-                                     name=f"Full strategy paths, {lo:.0%}–{hi:.0%}"))
-    for c, col, w in [(stress.VARIANT[True], T["core"], 2.4), (stress.VARIANT[False], T["standby"], 1.8),
-                      ("SPY", T["muted"], 1.2)]:
-        fig.add_trace(go.Scatter(x=rel.index, y=rel[c], name=c, line=dict(color=col, width=w),
+                                     name=f"{first} paths, {lo:.0%}–{hi:.0%}"))
+    for c in [*[x for x in rel.columns if x != "SPY"], "SPY"]:
+        col, dash, w = STRESS_LINES.get(c, (T["standby"], "solid", 1.8))
+        fig.add_trace(go.Scatter(x=rel.index, y=rel[c], name=c, line=dict(color=col, width=w, dash=dash),
                                  hovertemplate="%{x|%d %b %Y}  %{y:.3f}<extra>" + c + "</extra>"))
     fig.add_vline(x=rel.index[min(n, len(rel) - 1)], line=dict(color=T["down"], dash="dash", width=1))
     fig.add_hline(y=1, line=dict(color=T["muted"], dash="dot", width=1))
@@ -1450,8 +1608,8 @@ def stress_detail(res, fans, key):
         ". Bold: set by the scenario; the rest follow from them (or are history).</p>")
 
     st.markdown("<h3>The portfolio during the scenario</h3>", unsafe_allow_html=True)
-    v = st.segmented_control("Variant", list(res["holdings"]), default=stress.VARIANT[True], key=f"{key}_v") \
-        or stress.VARIANT[True]
+    first = next(iter(res["holdings"]))
+    v = st.segmented_control("Variant", list(res["holdings"]), default=first, key=f"{key}_v") or first
     h, colors, order = sector_groups(res["holdings"][v])
     tr = res["trades"][v]
     days = list(h["date"].drop_duplicates().sort_values())
@@ -1510,7 +1668,8 @@ def stress_detail(res, fans, key):
         st.html("<p class='note'>No stock trades that day. The bubbles above show which days had trades.</p>")
     with st.expander(f"All {len(tr)} stock trades during the scenario ({v})"):
         st.dataframe(tr, hide_index=True, width="stretch", column_config=cfg)
-    st.markdown("<h3>Triggers and hedge trades during the stress (Full strategy)</h3>", unsafe_allow_html=True)
+    st.markdown(f"<h3>Triggers and hedge trades during the stress ({res.get('events_of') or stress.VARIANT[True]})</h3>",
+                unsafe_allow_html=True)
     st.dataframe(res["events"].assign(date=res["events"]["date"].dt.date), hide_index=True, width="stretch")
 
 
@@ -1570,6 +1729,10 @@ with tab_stress:
     picked = st.pills("Factors to move (custom scenario)", stress.FACTORS, format_func=stress.LABELS.get,
                       selection_mode="multi", default=["SPY"], key="sb_pick") or []
     with st.form("stress_form"):
+        choices = [*extra["full_strategies"], extra["trigger_variant"]]
+        names = st.multiselect("Strategies to run", choices, default=[extra["full_variant"], extra["trigger_variant"]],
+                               help="Each one adds about 2 s per path. The first one gets the Monte "
+                                                    "Carlo fan and the trigger and hedge log.")
         a, b, c = st.columns(3)
         start_from = a.selectbox("Scenario", ["Custom (moves below)", *stress.PRESETS], key="sb_preset",
                                  help="A preset keeps its own settings; only the injection day, recovery and paths apply")
@@ -1605,12 +1768,14 @@ with tab_stress:
                                                     corr=corr, iv=iv, recovery=rec * 21, note="")
         if sp["kind"] == "shock" and not sp["shocks"]:
             st.warning("Give at least one factor a total move.")
+        elif not names:
+            st.warning("Pick at least one strategy to run.")
         else:
             T_ = days_[days_ <= pd.Timestamp(when)][-1]
-            st.session_state["sb_last"] = (T_, sp | {"seed": seed}, paths)
+            st.session_state["sb_last"] = (T_, sp | {"seed": seed}, paths, tuple(names))
     if "sb_last" in st.session_state:  # keeps the result while the day slider and variant below are moved
-        T_, sp, paths = st.session_state["sb_last"]
-        res, fans, ps = stress_run(START, VERSION, T_, sp, paths)
+        T_, sp, paths, names = st.session_state["sb_last"]
+        res, fans, ps = stress_run(START, VERSION, T_, sp, paths, names)
         st.markdown(f"<h3>{sp['name']}, injected on {long_date(T_)}</h3>", unsafe_allow_html=True)
         st.html(scenario_note(sp, T_))
         if ps is not None:
@@ -1620,110 +1785,22 @@ with tab_stress:
                                                      level=1), width="stretch")
         stress_detail(res, fans, "builder")
 
-# ---------- Settings tab ----------
-# (section, key, label, kind, help). kind: pct (shown ×100), num, int, bool, or a list of choices.
-SETTING_FIELDS = [
-    ("triggers", "port_3d", "3-day portfolio return at or below (%)", "pct",
-     "Emergency rebalance on recent volatility, and a SPY put spread in the Full strategy"),
-    ("triggers", "drawdown", "Drawdown from peak at or beyond (%)", "pct",
-     "Same as the 3-day trigger, plus part of the stocks moved to cash"),
-    ("triggers", "vix", "VIX above", "num", "Tighter caps while on, and a SPY put spread when it starts"),
-    ("triggers", "rv_ratio", "20-day vol above × its 1-year vol", "num", "Same as the VIX trigger"),
-    ("triggers", "spy_dma", "SPY below its N-day average (0 = off)", "int",
-     "Catches slow falls: buys a SPY put spread when SPY first closes below the average"),
-    ("triggers", "cooldown", "Cooldown between portfolio fires (trading days)", "int", None),
-    ("triggers", "derisk", "Stocks moved to cash on the drawdown trigger (%)", "pct", None),
-    ("triggers", "reentry_vix", "Buy back from cash only when VIX is below", "num", None),
-    ("triggers", "tight_max_weight", "Tight cap per stock while VIX / vol is on (%)", "pct", None),
-    ("triggers", "tight_max_sector", "Tight cap per sector while VIX / vol is on (%)", "pct", None),
-    ("triggers", "stock_level", "Single-stock trims", "bool", "Off by default: they cost a lot of return"),
-    ("triggers", "stock_3d", "Stock 3-day return at or below (%)", "pct", "Only with single-stock trims on"),
-    ("hedging", "overlay", "SPY overlay", ["none", "delta", "gamma"],
-     "delta: delta hedging (hold the whole book's market exposure at the target). gamma: gamma scalping (undo the "
-     "SPY puts' delta drift since they were bought)"),
-    ("hedging", "overlay_target", "Delta hedging: target exposure (× beta-adjusted stocks)", "num", None),
-    ("hedging", "overlay_band", "Overlay re-hedge band (% of stock value)", "pct", None),
-    ("hedging", "base_moneyness", "Base put strike (% of SPY)", "pct", "90 = 10% out of the money"),
-    ("hedging", "base_ratio", "Base put size (× beta-adjusted stocks)", "num", "0 = no base puts"),
-    ("hedging", "topup_ratio", "Trigger put spread size (× beta-adjusted stocks)", "num", "0 = no top-ups"),
-    ("hedging", "budget", "Premium budget (% of value per 12 months)", "pct", None),
-    ("hedging", "monetise", "Sell puts this far in the money (%)", "pct", None),
-]
-CONFIG = {"triggers": backtest.TRIG, "hedging": hedging.H}
-
-
-def to_widget(kind, v):
-    return round(v * 100, 4) if kind == "pct" else float(v) if kind == "num" else v
-
-
-def from_widget(kind, v, like):
-    v = v / 100 if kind == "pct" else v
-    return int(v) if isinstance(like, int) and not isinstance(like, bool) else v
-
-
-def load_settings(values):
-    """Preset buttons: put `values` ({section: {key: value}}) into the form's widgets (runs before they render)."""
-    for sec, key, _, kind, _ in SETTING_FIELDS:
-        st.session_state[f"set_{key}"] = to_widget(kind, values[sec][key])
-
-
-def reset_settings():
-    load_settings(dict(CONFIG))
-    st.session_state["settings"] = ((), ())
-
-
+# ---------- Settings tab: results (the form is drawn first, near the top) ----------
 with tab_set:
-    st.markdown("<h2>Settings</h2><p class='lede'>Change the triggers and the hedge, then run. Every number on the "
-                "Performance, Risk, Frontiers and Hedging tabs and the stress builder is recomputed for the Full "
-                "strategy and Risk parity + triggers (about 40 s, then cached). config.toml is not changed; Reset "
-                "goes back to it. Results tuned by trying settings on 2018–2026 are in-sample: the walk-forward "
-                "tab is the honest test.</p>", unsafe_allow_html=True)
-    now = {sec: dict(CONFIG[sec]) | dict(over) for sec, over in zip(CONFIG, SETTINGS)}
-    sensitive = {"triggers": CONFIG["triggers"] | hedging.VARIANTS["Sensitive triggers"]["triggers"],
-                 "hedging": dict(CONFIG["hedging"])}
-    a, b, c, _ = st.columns([1, 1, 1, 3])
-    a.button("Config defaults", on_click=load_settings, args=(dict(CONFIG),), help="Fill the form with config.toml")
-    b.button("Sensitive triggers", on_click=load_settings, args=(sensitive,),
-             help="3-day −3%, drawdown −7%, VIX 25, vol 1.5×, cooldown 3, SPY below its 200-day average")
-    c.button("Reset", on_click=reset_settings, help="Back to config.toml and rerun")
-    with st.form("settings_form"):
-        for title, sec in [("Triggers", "triggers"), ("Hedge", "hedging")]:
-            st.markdown(f"<h3>{title}</h3>", unsafe_allow_html=True)
-            fields = [f for f in SETTING_FIELDS if f[0] == sec]
-            cols = st.columns(3)
-            for i, (_, key, label, kind, help_) in enumerate(fields):
-                k = f"set_{key}"
-                if k not in st.session_state:
-                    st.session_state[k] = to_widget(kind, now[sec][key])
-                col = cols[i % 3]
-                if kind == "bool":
-                    col.toggle(label, key=k, help=help_)
-                elif isinstance(kind, list):
-                    col.selectbox(label, kind, key=k, help=help_)
-                elif kind == "int":
-                    col.number_input(label, min_value=0, step=1, key=k, help=help_)
-                else:
-                    col.number_input(label, step=0.5 if kind == "pct" else 0.05, format="%.2f", key=k, help=help_)
-        run_settings = st.form_submit_button("Run with these settings", icon=":material/play_arrow:")
-    if run_settings:
-        new = {sec: {} for sec in CONFIG}
-        for sec, key, _, kind, _ in SETTING_FIELDS:
-            v = from_widget(kind, st.session_state[f"set_{key}"], CONFIG[sec][key])
-            if v != CONFIG[sec][key] and not (isinstance(v, float) and abs(v - CONFIG[sec][key]) < 1e-9):
-                new[sec][key] = v
-        st.session_state["settings"] = tuple(tuple(sorted(new[sec].items())) for sec in CONFIG)
-        st.rerun()
     if any(SETTINGS):
         navs, table, trades, extra = backtest_runs(START, VERSION)
-        st.markdown("<h3>Your settings vs config.toml</h3>", unsafe_allow_html=True)
-        base = backtest_runs(START, (VERSION[0], ((), ())))[1]
-        rows = {"config.toml": base.loc["Full strategy"], "Your settings": table.loc["Full strategy"]}
+        base = backtest_runs(START, (VERSION[0], ((), (), ())))[1]
+        st.markdown("<h3>Your settings vs Defaults</h3>", unsafe_allow_html=True)
         cols_ = ["CAGR", "Volatility", "Sharpe", "Max drawdown", "Calmar", "Hedge cost / yr", "Hedge P&L / yr"]
-        cmp_ = pd.DataFrame(rows).T[[c_ for c_ in cols_ if c_ in table.columns]].astype(float)
-        st.html("<table class='tbl'><tr><th>Full strategy</th>" + "".join(f"<th class='num'>{c_}</th>" for c_ in cmp_.columns)
-                + "</tr>" + "".join(f"<tr><td>{k}</td>" + "".join(
-                    f"<td class='num'>{x:.2f}</td>" if c_ in ("Sharpe", "Calmar") else f"<td class='num'>{pct(x)}</td>"
-                    for c_, x in r.items()) + "</tr>" for k, r in cmp_.iterrows()) + "</table>")
+        rows = []
+        for k in extra["full_strategies"]:
+            rows += [(k, "Defaults", base.loc[k]), (k, "Your settings", table.loc[k])]
+        st.html("<table class='tbl'><tr><th>Strategy</th><th>Settings</th>" + "".join(
+            f"<th class='num'>{c_}</th>" for c_ in cols_) + "</tr>" + "".join(
+            f"<tr><td>{k if lab == 'Defaults' else ''}</td><td>{lab}</td>" + "".join(
+                f"<td class='num'>{float(r[c_]):.2f}</td>" if c_ in ("Sharpe", "Calmar")
+                else f"<td class='num'>{pct(float(r[c_]))}</td>" for c_ in cols_) + "</tr>"
+            for k, lab, r in rows) + "</table>")
 
 # ---------- Market data tab ----------
 with tab_data:

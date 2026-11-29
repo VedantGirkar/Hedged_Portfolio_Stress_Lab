@@ -14,13 +14,13 @@ do not refill it. Top-ups and stock spreads leave room for the next base roll, s
 Strikes and spots are traded prices (options.spot), not the dividend-adjusted closes the stock engine uses.
 
 Comparison variants (VARIANTS) change a few [hedging] settings: the old design, a collar (short calls fund the
-base puts), sector ETF puts, the base sized by delta or delta-gamma instead of notional, the two SPY overlays, and
-more sensitive triggers.
+base puts), sector ETF puts, the base sized by delta or delta-gamma instead of notional, and more sensitive
+triggers.
 
-Optional SPY overlay (`overlay`), traded at each close when it is more than overlay_band of the stock value away
-from its target:
+Optional SPY overlay (`overlay`; backtest.FULL_STRATEGIES runs both as strategies of their own), traded at each
+close when it is more than its band (delta_band / gamma_band) of the stock value away from its target:
     delta   delta hedging: SPY shares keep the whole book's market exposure (beta-adjusted stocks + SPY puts' delta
-            + the shares) at overlay_target × the stocks' beta-adjusted exposure
+            + the shares) at delta_target × the stocks' beta-adjusted exposure
     gamma   gamma scalping: SPY shares undo the drift of the SPY puts' delta since each was bought (buy SPY as the
             puts gain delta in a fall, sell as they lose it), banking the swings; stock exposure is left alone
 """
@@ -45,8 +45,6 @@ VARIANTS = {  # setting overrides on top of [hedging]; "Full strategy" is the de
     "Sector ETF puts": {"sector_near": 0.25},
     "Delta sizing": {"sizing": "delta"},
     "Delta-gamma sizing": {"sizing": "delta_gamma"},
-    "Delta hedging": {"overlay": "delta"},
-    "Gamma scalping": {"overlay": "gamma"},
     "Sensitive triggers": {"triggers": {"port_3d": -0.03, "drawdown": -0.07, "vix": 25, "rv_ratio": 1.5,
                                         "cooldown": 3, "spy_dma": 200}},
 }
@@ -230,12 +228,12 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
         dollar = lambda p, dl: p["shares"] * dl * p["m"]["spot"]  # traded-price dollars ~ adj dollars for SPY
         if h["overlay"] == "delta":
             puts = sum(dollar(p, float(p["sg"] @ p["m"]["delta"])) for p in spy)
-            want = (h["overlay_target"] * exposure - exposure - puts) / S
+            want = (h["delta_target"] * exposure - exposure - puts) / S
         else:
             want = sum(dollar(p, p.get("d0", float(p["sg"] @ p["m"]["delta"])) - float(p["sg"] @ p["m"]["delta"]))
                        for p in spy) / S
         trade_ = want - s["q"]
-        if abs(trade_) * S <= h["overlay_band"] * held.sum():
+        if abs(trade_) * S <= h[f"{h['overlay']}_band"] * held.sum():
             return 0.0, 0.0
         if trade_ > 0:
             trade_ = min(trade_, max(cash, 0.0) / S)
@@ -397,7 +395,7 @@ def main():
     cols = ["CAGR", "Volatility", "Sharpe", "Max drawdown", "Calmar", "Beta", "Hedge cost / yr", "Hedge P&L / yr",
             "Final value"]
     print("\nHedged vs unhedged:")
-    main_opt = portfolio.P["optimiser"].replace("_", " ").capitalize()
+    main_opt = portfolio.main()
     print(table.loc[[main_opt, trig, full], cols].T.to_string(float_format=lambda x: f"{x:,.3f}"))
     print(f"\nComparison variants ({len(VARIANTS)} more runs of the full strategy, ~30 s each):")
     comp, _ = backtest.hedge_variants(extra)

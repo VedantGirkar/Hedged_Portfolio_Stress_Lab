@@ -126,9 +126,11 @@ half_spread = 0.03         # of premium per share, minimum min_spread; half_spre
 half_spread_stress = 0.06
 min_spread = 0.05
 # Comparison variants switch these on (hedging.VARIANTS); the defaults are the Full strategy.
-overlay = "none"           # SPY overlay: none, delta (delta hedging) or gamma (gamma scalping); see hedging.py
-overlay_target = 0.7       # delta: whole-book market exposure held at this x the stocks' beta-adjusted exposure
-overlay_band = 0.05        # re-hedge only when the SPY shares are this x stock value away from their target
+overlay = "none"           # SPY overlay: none, delta (delta hedging) or gamma (gamma scalping); see hedging.py.
+                           # backtest.FULL_STRATEGIES runs "Full + delta hedging" and "Full + gamma scalping" too
+delta_target = 0.7         # delta hedging: whole-book market exposure held at this x the beta-adjusted stocks
+delta_band = 0.05          # delta hedging: re-hedge only when the SPY shares are this x stock value off target
+gamma_band = 0.05          # gamma scalping: same, for the scalping shares
 sizing = "notional"        # base put size: notional (ratio × exposure ÷ spot), delta, or delta_gamma
 shock = 0.10               # delta_gamma: the fall whose loss the puts' delta + gamma gain should match
 collar_call = 0.0          # > 0: also sell calls at this × spot on the base puts' shares (collar); 0 = off

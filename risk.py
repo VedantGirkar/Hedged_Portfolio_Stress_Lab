@@ -230,7 +230,7 @@ def main():
     print(show.apply(lambda c: c.map("{:.2f}".format if c.name == "Sharpe" else "{:.1%}".format)).to_string())
     print(f"\nRandom portfolios: median Sharpe {rand['Sharpe'].median():.2f}, median CAGR {rand['CAGR'].median():.1%}, "
           f"median max DD {rand['Max drawdown'].median():.1%}")
-    m = portfolio.P["optimiser"].replace("_", " ").capitalize()
+    m = portfolio.main()
     print(f"Headline: {m} beats {pct.at[m, 'Sharpe beats']:.0%} of random portfolios on Sharpe and "
           f"{pct.at[m, 'Max DD beats']:.0%} on max drawdown.")
 
