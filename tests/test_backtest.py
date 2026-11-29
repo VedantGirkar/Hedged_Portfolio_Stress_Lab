@@ -156,3 +156,18 @@ def test_stock_trigger_trims_one_name_then_cools_down(monkeypatch):
     mn = backtest.portfolio.P["min_weight"]
     before = w[days[102]] * hist.at[days[103], "A"] / hist.at[days[102], "A"] * nav[days[102]] / nav[days[103]]
     assert w[days[103]] == pytest.approx(mn + (before - mn) * backtest.TRIG["stock_trim"], abs=0.001)
+
+
+def test_spy_below_its_average_logs_one_onset_and_is_off_by_default():
+    days = pd.bdate_range("2020-01-01", periods=40)
+    spy = pd.Series(100.0, index=days)
+    spy.iloc[20:] = 90.0  # below its 5-day average on days 20-23, back level from day 24
+    hist = pd.DataFrame({"A": 100.0, "SPY": spy})
+    zero = pd.Series(0.0, index=days)
+    for trig, want in [({"spy_dma": 5}, [(days[20], days[21])]), (None, [])]:
+        log = []
+        adjust = backtest.trigger_keeper(lambda d: pd.Series({"A": "W"}), 0.95, days[0], {}, hist, zero + 15,
+                                         hist.apply(pd.Series.last_valid_index), "Risk parity", log, trig)
+        backtest.run(hist[["A"]], {days[0]: pd.Series({"A": 0.95})}, zero, zero + 15, capital=1000, adjust=adjust)
+        got = [(e["decision"], e["fill"]) for e in log if e["trigger"].startswith("SPY <")]
+        assert got == want

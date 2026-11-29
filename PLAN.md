@@ -128,6 +128,26 @@ The 5% reserve holds more than a year of premium at the 3% cap; monthly top-ups 
 - **For Phase 8:** `backtest.full_run(extra, cfg)` reruns the full strategy from the inputs `variants()` keeps in `extra` (px, hist, rf, vix, targets, exempt, last_real, unis, uhist); stress scenarios can swap in shocked prices there.
 - **Not built:** earnings-window puts (no earnings-date source).
 
+### Added 2026-11-29: SPY overlays, sensitive triggers, Settings tab (branch `dynamic-hedging-and-config-page`)
+- **SPY overlay** (`[hedging] overlay`, in `hedging.keeper`): SPY shares held in the hedge book, valued on adj_close, traded at the close when more than `overlay_band` (5%) of stock value from target; 5 bps slippage (10 when VIX > 30); buys capped at cash on hand.
+  - `delta` = **delta hedging**: whole-book market exposure (beta-adjusted stocks + SPY puts' dollar delta + the shares) held at `overlay_target` (0.7) × beta-adjusted stocks.
+  - `gamma` = **gamma scalping**: the shares undo each SPY put's delta drift since it was bought (anchor `d0`): buy SPY as puts gain delta in a fall, sell as they lose it.
+  - Overlay P&L counts in "Hedge P&L / yr" (`hedging.summary` "overlay P&L"). Default `none`: the Full strategy is unchanged.
+- **New trigger** `[triggers] spy_dma` (0 = off): SPY's close below its N-day average, logged on onset; buys a SPY put spread like the other portfolio triggers (`hedging.TOPUP_TRIGGERS`).
+- **Comparison variants** (`hedging.VARIANTS`; a VARIANTS entry's `triggers` dict overrides `[triggers]`), 2018–2026, same 3% budget:
+
+  | Variant | CAGR | Vol | Sharpe | Max DD | Calmar | Beta | Hedge P&L / yr |
+  |---|---|---|---|---|---|---|---|
+  | Full strategy | 13.9% | 14.5% | 0.78 | −20.2% | 0.69 | 0.61 | −1.7% |
+  | + Delta hedging (target 0.7) | 12.2% | 13.1% | 0.73 | −19.2% | 0.64 | 0.52 | −3.7% |
+  | + Gamma scalping | 13.2% | 15.2% | 0.70 | −24.3% | 0.54 | 0.65 | −2.1% |
+  | Sensitive triggers (3-day −3%, DD −7%, VIX 25, vol 1.5×, cooldown 3, SPY < 200DMA) | 14.0% | 13.6% | 0.83 | −17.7% | 0.79 | 0.56 | −1.7% |
+
+  - Delta hedging: short SPY ~17% of value on average through a bull market, overlay −$240k; a little less risk for 1.7 pts of CAGR.
+  - Gamma scalping makes the drawdown **worse**: re-hedging long puts buys SPY as the market falls, which hands back the puts' crash protection beyond the first move (that is what delta-neutralising a long option does); its swings banked −$27k net.
+  - Sensitive triggers: 223 portfolio fires (vs ~80), 27 top-ups; best Sharpe and drawdown, but picked on the same 2018–2026 data (in-sample) — the walk-forward is the honest test.
+- **Settings tab** (app.py): form over the `[triggers]` keys and the main `[hedging]` keys, presets "Config defaults" / "Sensitive triggers", Reset. The overrides go into `VERSION`, so every cached result is recomputed for them: `backtest.variants(trig=, hedge=)` keeps them in `extra` (`trig`, `hedge_cfg`) and `full_run` applies them, so Performance, Risk, Frontiers, Hedging (and its comparisons) and the stress builder all use them; ~40 s per new setting, then cached. Saved stress presets and the walk-forward stay on config.toml. config.toml is never written.
+
 ## 7. Option pricing (model-priced, no historical chains)
 
 - Black-Scholes, **European**, continuous dividend yield q (trailing 12m dividends / price), r = FRED `DGS3MO`, strikes in moneyness.
@@ -208,6 +228,7 @@ Stock return = β_mkt·Market + β_sector·Sector + idiosyncratic noise, applied
 | Hedging | Open puts, Greeks over time, cost vs payoff, payoff diagrams, spot × vol hedge-book heatmap, premium budget used, other hedge designs (built Phase 7) |
 | Frontiers | EF1, EF2 |
 | Stress | Scenario picker + builder, fan chart, hedged vs unhedged, events during stress |
+| Settings | Trigger and hedge settings (incl. SPY overlay); every tab above recomputes for them (added 2026-11-29) |
 
 Results precomputed and cached (`st.cache_data`); sliders index stored results.
 
