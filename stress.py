@@ -219,9 +219,9 @@ def factor_path(sp, T, rng, spread=False):
     else:
         n, cs = sp["days"], boosted(cov, sp["vol"], sp["corr"])
         total = conditional(sp["shocks"], cs)
-        if spread:
-            s = list(sp["shocks"])
-            o = [k for k in FACTORS if k not in s]
+        s = list(sp["shocks"])
+        o = [k for k in FACTORS if k not in s]
+        if spread and o:  # every factor set by hand: nothing left to draw
             c = (cs.loc[o, o].to_numpy()
                  - cs.loc[o, s].to_numpy() @ np.linalg.solve(cs.loc[s, s].to_numpy(), cs.loc[s, o].to_numpy()))
             total[o] += rng.multivariate_normal(np.zeros(len(o)), c * n)

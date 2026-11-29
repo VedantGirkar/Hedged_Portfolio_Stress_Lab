@@ -64,6 +64,19 @@ def test_shock_paths_hit_the_shock_and_monte_carlo_varies_the_rest(monkeypatch):
     assert ends[1] != pytest.approx(ends[2])  # Monte Carlo draws the unshocked totals
 
 
+def test_monte_carlo_with_every_factor_set_by_hand(monkeypatch):
+    # every factor shocked: nothing left to draw (used to crash: multivariate_normal on an empty set)
+    rng = np.random.default_rng(3)
+    days = pd.bdate_range("2020-01-01", periods=600)
+    f = pd.DataFrame(rng.normal(0, 0.01, (600, len(stress.FACTORS))), index=days, columns=stress.FACTORS)
+    f = f.add(f["SPY"], axis=0)
+    monkeypatch.setattr(stress, "factor_returns", lambda: f)
+    shocks = {k: (0.01 if k == "RATES" else -0.4) for k in stress.FACTORS}
+    sp = stress.spec("Flash crash") | dict(shocks=shocks, days=30, shape="linear", recovery=0)
+    path, n, _ = stress.factor_path(sp, days[-1], np.random.default_rng(0), spread=True)
+    assert path["SPY"].sum() == pytest.approx(np.log(0.6))
+
+
 def test_betas_recover_a_known_factor_model(monkeypatch):
     rng = np.random.default_rng(1)
     days = pd.bdate_range("2020-01-01", periods=600)
