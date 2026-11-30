@@ -1,12 +1,11 @@
 ticker,reason
-AIV,price below min
 ANSS,no prices
 APC,no prices
 ARNC,short history
 BHF,short history
 CA,no prices
 CBS,no prices
-CMG,price below min
+CHK,price below min
 CSRA,no prices
 EQR,no prices
 FOX,no prices
@@ -18,7 +17,6 @@ IR,short history
 KHC,short history
 MON,no prices
 NFX,no prices
-NVDA,price below min
 PYPL,short history
 STI,no prices
 UA,short history
@@ -32,6 +30,8 @@ ADM,illiquid
 ADS,illiquid
 AEE,illiquid
 AES,illiquid
+AFL,illiquid
+AIV,illiquid
 AIZ,illiquid
 AJG,illiquid
 ALLE,illiquid
@@ -55,7 +55,7 @@ CBOE,illiquid
 CBRE,illiquid
 CDNS,illiquid
 CHD,illiquid
-CHK,illiquid
+CHRW,illiquid
 CINF,illiquid
 CLX,illiquid
 CMA,illiquid

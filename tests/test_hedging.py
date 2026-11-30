@@ -65,3 +65,82 @@ def test_short_call_expiry_intrinsic_and_credit_not_cut(monkeypatch):
     m = hedging.mark("SPY", d, [105.0], d, kind="call")
     assert m["price"][0] == pytest.approx(15.0) and m["delta"][0] == 1.0
     assert hedging.contracts(1000, -30.0, -5.0) == 10  # a credit (short call) is never cut by the budget
+
+
+def overlay_book(monkeypatch, mode):
+    """A book with no puts and one stock worth 950 at beta 1 (flat prices: beta NaN -> 1), SPY at 100."""
+    days = pd.bdate_range("2024-01-01", periods=10)
+    px = pd.DataFrame({"A": 100.0, "SPY": 100.0}, index=days)
+    monkeypatch.setattr(options, "spot", lambda t, d: px.at[d, t])
+    vix = pd.Series(15.0, index=days)
+    _, trade, out = hedging.keeper(days, px, {days[0]: pd.DataFrame({"ticker": ["A"]})}, [], vix,
+                                   {"base_ratio": 0.0, "stock_min_weight": 1.0, "overlay": mode})
+    return days, trade, out
+
+
+def test_delta_overlay_shorts_spy_to_the_target_then_waits_inside_the_band(monkeypatch):
+    days, trade, out = overlay_book(monkeypatch, "delta")
+    flow, book = trade(days[0], 50.0, pd.Series({"A": 950.0}), True)
+    # exposure 950, target 0.7 x 950 -> short 285 of SPY; proceeds less 5 bps slippage
+    assert out["daily"][-1]["overlay_value"] == pytest.approx(-285.0)
+    assert flow == pytest.approx(285.0 - 285.0 * 5e-4)
+    assert book == pytest.approx(-285.0)
+    # stocks up 4%: the target moves by 0.3 x 38 = 11.4, under the 5% band (49.4) -> no trade
+    flow, _ = trade(days[1], 50.0 + flow, pd.Series({"A": 988.0}), False)
+    assert flow == 0.0 and out["daily"][-1]["overlay_traded"] == 0.0
+
+
+def test_gamma_overlay_without_puts_never_trades(monkeypatch):
+    days, trade, out = overlay_book(monkeypatch, "gamma")
+    flow, book = trade(days[0], 50.0, pd.Series({"A": 950.0}), True)
+    assert flow == 0.0 and book == 0.0 and out["daily"][-1]["overlay_shares"] == 0.0
+
+
+def small_book():
+    """Base put: bought d0 for 10, marked 8 then 12, monetised d2 for 15. Top-up: bought d1 for 5, marked 5 then 3,
+    expires worthless d3. Base rebuy on d3 for 4, worth 6 at the end (still open)."""
+    d = pd.bdate_range("2024-01-01", periods=4)
+    row = lambda day, i, layer, cash, action: {"date": d[day], "id": i, "layer": layer, "ticker": "SPY",
+                                               "action": action, "contracts": 1, "strike": 90.0, "short": np.nan,
+                                               "expiry": d[3], "price": 0.0, "cash": cash, "cost": 0.0}
+    log = pd.DataFrame([row(0, 1, "base", -10.0, "Buy"), row(1, 2, "top-up", -5.0, "Buy"),
+                        row(2, 1, "base", 15.0, "Monetise"), row(3, 2, "top-up", 0.0, "Expire"),
+                        row(3, 3, "base", -4.0, "Rebuy")])
+    book = pd.DataFrame([{"date": d[day], "id": i, "layer": layer, "ticker": "SPY", "kind": "put", "value": v,
+                          "delta": -50.0} for day, i, layer, v in
+                         [(0, 1, "base", 8.0), (1, 1, "base", 12.0), (1, 2, "top-up", 5.0), (2, 2, "top-up", 3.0),
+                          (3, 3, "base", 6.0)]])
+    daily = pd.DataFrame({"book": [8.0, 17.0, 3.0, 6.0], "overlay_flow": 0.0, "overlay_value": 0.0}, index=d)
+    return d, log, book, daily
+
+
+def test_daily_pnl_by_layer_adds_up_to_the_hedge_pnl():
+    d, log, book, daily = small_book()
+    pnl = hedging.daily_pnl(log, book, daily)
+    assert list(pnl["base"]) == [-2.0, 4.0, 3.0, 2.0]  # -10+8, +4, +15-12, -4+6
+    assert list(pnl["top-up"]) == [0.0, 0.0, -2.0, -3.0]
+    assert "SPY overlay" not in pnl  # no overlay traded
+    nav = pd.Series(1000.0, index=d)
+    assert pnl.sum().sum() == pytest.approx(hedging.summary(log, daily, nav)["hedge P&L"])
+
+
+def test_positions_outcomes_and_net():
+    _, log, book, _ = small_book()
+    p = hedging.positions(log, book).set_index("id")
+    assert list(p["outcome"]) == ["monetised", "expired worthless", "open"]
+    assert list(p["net"]) == [5.0, -5.0, 2.0]  # 15 - 10, 0 - 5, 6 (open value) - 4
+    assert p.at[3, "closed"] == book["date"].max()
+
+
+def test_exposures_beta_adjust_stocks_and_count_put_delta():
+    days = pd.bdate_range("2024-01-01", periods=60)
+    m = np.random.default_rng(0).normal(0, 0.01, 60)
+    hist = pd.DataFrame({"SPY": 100 * np.cumprod(1 + m), "A": 100 * np.cumprod(1 + 2 * m)}, index=days)
+    weights = pd.DataFrame({"A": 0.5}, index=days)
+    nav = pd.Series(1000.0, index=days)
+    book = pd.DataFrame({"date": [days[-1]], "ticker": ["SPY"], "delta": [-100.0]})
+    daily = pd.DataFrame({"overlay_value": 0.0}, index=days)
+    e = hedging.exposures(weights, nav, hist, book, daily, window=20)
+    assert e["Stocks (beta-adjusted)"].iloc[-1] == pytest.approx(1.0)  # 0.5 of value at beta 2
+    assert e["Options delta"].iloc[-1] == pytest.approx(-0.1)
+    assert e["Net"].iloc[-1] == pytest.approx(0.9)

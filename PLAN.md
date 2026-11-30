@@ -22,7 +22,7 @@ The 5% reserve holds more than a year of premium at the 3% cap; monthly top-ups 
 
 ## 2. Universe
 
-- **Start date:** 2018-01-02 (user can restart on any date from the dashboard). Price history from 2013 for lookbacks.
+- **Start date:** 2018-01-02. Restart: `START=YYYY-MM-DD uv run backtest.py` builds another start; the dashboard's *Start date* box switches between built ones (saved stress / walk-forward results show only for the start they were run on, `start.txt`). Price history from 2013 for lookbacks.
 - **Point-in-time S&P 500 membership** (free GitHub constituent history — verify coverage first).
 - **100-name universe, rebuilt yearly** on the start-date anniversary:
   1. Index member on that date, ≥ 3 years history, top liquidity (60-day avg dollar volume), large cap (options-liquid).
@@ -128,6 +128,31 @@ The 5% reserve holds more than a year of premium at the 3% cap; monthly top-ups 
 - **For Phase 8:** `backtest.full_run(extra, cfg)` reruns the full strategy from the inputs `variants()` keeps in `extra` (px, hist, rf, vix, targets, exempt, last_real, unis, uhist); stress scenarios can swap in shocked prices there.
 - **Not built:** earnings-window puts (no earnings-date source).
 
+### Added 2026-11-29: SPY overlays, sensitive triggers, Settings tab (branch `dynamic-hedging-and-config-page`)
+- **SPY overlay** (`[hedging] overlay`, in `hedging.keeper`): SPY shares held in the hedge book, valued on adj_close, traded at the close when more than its band (`delta_band` / `gamma_band`, 5%) of stock value from target; 5 bps slippage (10 when VIX > 30); buys capped at cash on hand.
+  - `delta` = **delta hedging**: whole-book market exposure (beta-adjusted stocks + SPY puts' dollar delta + the shares) held at `delta_target` (0.7) × beta-adjusted stocks.
+  - `gamma` = **gamma scalping**: the shares undo each SPY put's delta drift since it was bought (anchor `d0`): buy SPY as puts gain delta in a fall, sell as they lose it.
+  - Overlay P&L counts in "Hedge P&L / yr" (`hedging.summary` "overlay P&L"). Default `none`: the Full strategy is unchanged.
+  - **Strategies of their own** (`backtest.FULL_STRATEGIES`): "Full strategy", "Full + delta hedging", "Full + gamma scalping" all run in `variants()` (~75 s with everything) and appear in every tab; stress runs restore their overlay shares from the saved state (`stress.py --check`: gap 0 for all three).
+- **New trigger** `[triggers] spy_dma` (0 = off): SPY's close below its N-day average, logged on onset; buys a SPY put spread like the other portfolio triggers (`hedging.TOPUP_TRIGGERS`).
+- **Comparison variants** (`hedging.VARIANTS`; a VARIANTS entry's `triggers` dict overrides `[triggers]`), 2018–2026, same 3% budget:
+
+  | Variant | CAGR | Vol | Sharpe | Max DD | Calmar | Beta | Hedge P&L / yr |
+  |---|---|---|---|---|---|---|---|
+  | Full strategy | 13.9% | 14.5% | 0.78 | −20.2% | 0.69 | 0.61 | −1.7% |
+  | Full + delta hedging (target 0.7) | 12.2% | 13.1% | 0.73 | −19.2% | 0.64 | 0.52 | −3.7% |
+  | Full + gamma scalping | 13.2% | 15.2% | 0.70 | −24.3% | 0.54 | 0.65 | −2.1% |
+  | Sensitive triggers (3-day −3%, DD −7%, VIX 25, vol 1.5×, cooldown 3, SPY < 200DMA) | 14.0% | 13.6% | 0.83 | −17.7% | 0.79 | 0.56 | −1.7% |
+
+  - Delta hedging: short SPY ~17% of value on average through a bull market, overlay −$240k; a little less risk for 1.7 pts of CAGR.
+  - Gamma scalping makes the drawdown **worse**: re-hedging long puts buys SPY as the market falls, which hands back the puts' crash protection beyond the first move (that is what delta-neutralising a long option does); its swings banked −$27k net.
+  - Sensitive triggers: 223 portfolio fires (vs ~80), 27 top-ups; best Sharpe and drawdown, but picked on the same 2018–2026 data (in-sample) — the walk-forward is the honest test.
+- **Settings tab** (app.py, first tab; the form is drawn before anything is computed): sections Portfolio (optimiser, max stock / sector weight, min weight, turnover, risk lookback), Triggers, Hedge (shared by the three hedged strategies), Full + delta hedging (target, band), Full + gamma scalping (band); presets "Defaults" / "Sensitive triggers", Reset; "Your settings vs Defaults" table for the three hedged strategies. The overrides go into `VERSION`, so every cached result is recomputed for them: `backtest.variants(trig=, hedge=, port=)` keeps them in `extra` (`trig`, `hedge_cfg`, `port`) and `full_run` applies them, so every tab and the stress builder use them; ~75 s per new combination, then cached. Saved stress presets and the walk-forward stay on config.toml. config.toml is never written.
+  - Target holdings, swaps and adds can't be changed there: they decide the name path, and each year's frozen universe is built on it (`universe.frozen` checks the keep list).
+  - `[portfolio]` overrides go through `backtest.portfolio_settings` (portfolio.P is module-wide): set and restored around a run, under a lock. Without the lock a superseded Streamlit run, still computing in its own thread, restored 15% caps half-way through a 10% run and that result was cached.
+- **Every tab shows the Full strategy** (2026-11-29): Performance highlights it (story, gold line, trigger markers, monthly heatmap, trigger log); Portfolio, Risk and Frontiers EF1 list every strategy with it as the default; "Where the risk comes from" uses the stocks actually held after each rebalance (puts and cash left out), so it works for every strategy; EF2 plots the hedged strategies' engine runs (with costs) against the frictionless randoms; Hedging has a picker for the three hedged strategies; the stress builder has a "Strategies to run" checklist (`stress.saved/scenario/monte_carlo` take strategy names; `stress.strategy(name)`).
+- Title: "Portfolio Stress Testing".
+
 ## 7. Option pricing (model-priced, no historical chains)
 
 - Black-Scholes, **European**, continuous dividend yield q (trailing 12m dividends / price), r = FRED `DGS3MO`, strikes in moneyness.
@@ -162,11 +187,11 @@ The 5% reserve holds more than a year of premium at the 3% cap; monthly top-ups 
 - `validate.py` (not backtest.py: that is past ~500 lines, §12). `uv run validate.py` runs the `[validation.grid]` in config.toml (optimiser Risk parity / HRP / Inverse vol × cov window 126 / 252 × drawdown trigger −10% / −15% × base put ratio 50% / 100% × base strike 90% / 95% = 48) through `backtest.full_run`, saves `data/walkforward/` and prints the report; `--report` reprints it, `--quick` runs 2 combos, `--check` runs the causality check.
 - **One run per combo, every window scored from it.** The engine is causal (decide t, fill t+1), so a combo's value up to Y-end equals a run stopped at Y-end; the training score is `metrics()` on that slice. `--check` confirms it (run cut at 2020-12-31 vs full run).
 - **Option fit is now causal everywhere** (also the default backtest and stress): `options.price` uses `month_fit(d)` = `load_fit(asof=1st of d's month)` instead of the one 2020–26 fit. This fixes the §7 lookahead; 2018–19 still use the 2020 fit (nothing earlier). Phase 7/8 headline numbers moved slightly with it. Rerun 2026-11-27: Full strategy CAGR 13.92%, Sharpe 0.79, max DD −20.99%, hedge cost 2.55%/yr, hedge P&L −1.59%/yr (before: 14.0% / 0.79 / −20.9%, P&L −1.5%); stress: hedged beats unhedged on max drawdown in 17 of 22 runs (before 16).
-- **Pick:** best training Calmar (`[validation] metric`), no tie-break. **OOS curve:** each test year's daily returns of the combo picked at the year before's end, chained. shortcut: switching settings = switching return streams; transition trades not charged.
+- **Pick:** best training Calmar (`[validation] metric`), no tie-break. **OOS curve:** each test year's daily returns of the combo picked at the year before's end, chained. A change of settings at a year end is charged a full round trip of the stock sleeve at 5 bps (0.095% of value, an upper bound) on the first test day (2026-11-28); re-striking the base puts is not (~0.02%).
 - **References** (rebased on the last training day of 2020): best-in-hindsight combo (best whole-period Calmar), the config-defaults combo, SPY. Sensitivity heatmaps = whole-period metric averaged over the other settings (in-sample by design).
 - Grid keys are routed by name: `optimiser` → `full_run(opt=...)`, `cov_window` → `backtest.monthly_targets(window=...)`, `[triggers]` keys → set on the shared TRIG dict for the run and restored, `[hedging]` keys → the cfg overrides.
 - Dashboard: Performance tab, "Walk-forward: out of sample" (curves, OOS metrics, settings chosen each year, sensitivity heatmap with picker). README.md written.
-- **Result (2026-11-27, 48 combos, 15–31 s each):** OOS 2021-01 → 2026-11-24 CAGR 15.35%, vol 13.1%, Sharpe 0.89, max DD −15.2%, Calmar 1.01; SPY 13.18% / 0.61 / −24.5%; best in hindsight (RP, 126d, −10%, 100% @ 95%) 17.05% / 1.03 / −14.5%; config defaults 16.37% / 0.95 / −15.6%. Picks: risk parity 126d −10% 100% every year except 2023 (inverse vol); strike 90% ↔ 95% three times. Whole-period Calmar is flat in every setting but the optimiser (RP 0.65, IV 0.60, HRP 0.56). The walk-forward picks 126d cov every year while config uses 252d: left as is (Calmar difference 0.01).
+- **Result (2026-11-27, 48 combos, 15–31 s each):** OOS 2021-01 → 2026-11-24 CAGR 15.35%, vol 13.1%, Sharpe 0.89, max DD −15.2%, Calmar 1.01; SPY 13.18% / 0.61 / −24.5%; best in hindsight (RP, 126d, −10%, 100% @ 95%) 17.05% / 1.03 / −14.5%; config defaults 16.37% / 0.95 / −15.6%. Picks: risk parity 126d −10% 100% every year except 2023 (inverse vol); strike 90% ↔ 95% three times. Whole-period Calmar is flat in every setting but the optimiser (RP 0.65, IV 0.60, HRP 0.56). The walk-forward picks 126d cov every year, so config now uses 126d too (2026-11-28; was 252d). **With switching costs and 126d defaults (2026-11-28):** OOS CAGR 15.29% (Sharpe, DD, Calmar unchanged); config defaults 15.84% / 0.92 / −15.2% / Calmar 1.04 (252d had a better OOS CAGR, 16.37%, but whole-period Calmar is 0.01 lower). Phase 3–8 result numbers above were run with 252d.
 
 ## 9. Stress engine
 
@@ -208,6 +233,7 @@ Stock return = β_mkt·Market + β_sector·Sector + idiosyncratic noise, applied
 | Hedging | Open puts, Greeks over time, cost vs payoff, payoff diagrams, spot × vol hedge-book heatmap, premium budget used, other hedge designs (built Phase 7) |
 | Frontiers | EF1, EF2 |
 | Stress | Scenario picker + builder, fan chart, hedged vs unhedged, events during stress |
+| Settings | Trigger and hedge settings (incl. SPY overlay); every tab above recomputes for them (added 2026-11-29) |
 
 Results precomputed and cached (`st.cache_data`); sliders index stored results.
 
@@ -361,7 +387,7 @@ Every value below lives in one `config.toml` (read with stdlib `tomllib`). Dashb
 | Use | Window |
 |---|---|
 | Realised vol (risk, triggers) | 20d and 252d; EWMA λ = 0.94 for daily risk |
-| Covariance | 252d, Ledoit-Wolf, returns winsorised at 1%/99% |
+| Covariance | 126d (was 252d until 2026-11-28, see Phase 9), Ledoit-Wolf, returns winsorised at 1%/99% |
 | Momentum | 12-1 (252d skipping last 21d) |
 | Beta | 252d vs SPY |
 | Stress factor betas | 504d ending before stress start |

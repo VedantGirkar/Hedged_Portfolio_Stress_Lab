@@ -8,6 +8,8 @@ value; whatever they leave over is cash (the hedge reserve), which earns the 3M 
 Decide at close t, fill at close t+1.
 """
 import sys
+import threading
+from contextlib import contextmanager
 
 import numpy as np
 import pandas as pd
@@ -18,6 +20,30 @@ import portfolio
 import universe
 
 CAP, COSTS, TRIG = data.CFG["capital"], data.CFG["costs"], data.CFG["triggers"]
+# The hedged strategies: the Full strategy and the same with a SPY overlay ([hedging] overrides on top of the
+# run's own). Each runs through full_run and shows up in every dashboard tab.
+FULL_STRATEGIES = {"Full strategy": {}, "Full + delta hedging": {"overlay": "delta"},
+                   "Full + gamma scalping": {"overlay": "gamma"}}
+
+
+_SETTINGS_LOCK = threading.RLock()
+
+
+@contextmanager
+def portfolio_settings(over):
+    """[portfolio] overrides (dashboard Settings: optimiser, caps, min weight, turnover, cov window) for the code
+    inside. portfolio.P is module-wide, so it is set and restored around a run, and runs take turns: Streamlit keeps
+    a superseded run computing in its own thread, which would otherwise restore its settings mid-way through the
+    new run (seen: a 10% cap run came out at 15%). Re-entrant: variants() calls full_run() inside it.
+    shortcut: code that reads P without this (dashboard text) may see another run's values for a moment."""
+    with _SETTINGS_LOCK:
+        old = dict(portfolio.P)
+        portfolio.P.update(over or {})
+        try:
+            yield
+        finally:
+            portfolio.P.clear()
+            portfolio.P.update(old)
 
 
 # ---------- inputs ----------
@@ -123,6 +149,56 @@ def drawdown(nav):
     return nav / nav.cummax() - 1
 
 
+def drawdown_episodes(nav, n=5):
+    """The n deepest falls below a previous peak: peak, trough, recovered (first day back at the peak, NaT if not
+    yet), depth, trading days from peak to trough and from trough to recovery (NaN if not yet)."""
+    dd = drawdown(nav)
+    under = dd < 0
+    rows = []
+    for _, g in dd[under].groupby((~under).cumsum()[under]):
+        i0, it, i1 = nav.index.get_loc(g.index[0]), nav.index.get_loc(g.idxmin()), nav.index.get_loc(g.index[-1]) + 1
+        rec = nav.index[i1] if i1 < len(nav) else pd.NaT
+        rows.append({"peak": nav.index[i0 - 1], "trough": g.idxmin(), "recovered": rec, "depth": g.min(),
+                     "days down": it - (i0 - 1), "days to recover": i1 - it if i1 < len(nav) else np.nan})
+    cols = ["peak", "trough", "recovered", "depth", "days down", "days to recover"]
+    return pd.DataFrame(rows, columns=cols).nsmallest(n, "depth").reset_index(drop=True)
+
+
+def trigger_spans(flog, days, derisk):
+    """Replay a trigger log (fill dates) on days -> DataFrame: tight (the tight caps were on: from a VIX or vol onset
+    to the next "calm again") and derisked (share of the stock sleeve held in cash: a drawdown fire sets it to derisk,
+    each re-entry takes off half of derisk)."""
+    tight, out, level = pd.Series(np.nan, index=days), pd.Series(np.nan, index=days), 0.0
+    for e in flog:
+        if e["level"] != "Portfolio" or e["fill"] not in days:
+            continue
+        if e["action"] == "tighten caps":
+            tight[e["fill"]] = 1.0
+        elif e["trigger"] == "calm again":
+            tight[e["fill"]] = 0.0
+        if e["trigger"].startswith("drawdown"):
+            level = derisk
+        elif e["trigger"] == "re-entry":
+            level = max(0.0, level - derisk / 2)
+        else:
+            continue
+        out[e["fill"]] = level
+    return pd.DataFrame({"tight": tight.ffill().fillna(0.0) > 0, "derisked": out.ffill().fillna(0.0)})
+
+
+def trade_reasons(trades, names, flog, monthly):
+    """Why each stock trade happened: a name change from the name log (names: records with date, ticker, reason), else
+    the portfolio trigger that filled that day (flog: trigger log records), the monthly rebalance (monthly: its fill
+    days), or a daily cap trim."""
+    nm = {(e["date"], e["ticker"]): e["reason"] for e in names}
+    trig = {}
+    for e in flog:
+        if e["level"] == "Portfolio":
+            trig.setdefault(e["fill"], f"{e['trigger']}: {e['action']}")
+    return [nm.get((d, x)) or trig.get(d) or ("monthly rebalance" if d in monthly else "cap trim")
+            for d, x in zip(trades["date"], trades["ticker"])]
+
+
 def monthly_returns(nav):
     """Month-end to month-end; the first month runs from the first day."""
     m = nav.resample("ME").last()
@@ -141,20 +217,21 @@ def metrics(nav, rf, bench_ret, trades=None):
     b = bench_ret[r.index]
     later = trades[trades["date"] > nav.index[0]] if trades is not None else pd.DataFrame(columns=["notional"])
     turnover = later["notional"].abs().sum() / 2 / nav.mean() / years  # one-way, initial purchase excluded
-    return {
-        "CAGR": cagr,
-        "Volatility": r.std() * np.sqrt(252),
-        "Sharpe": ex.mean() / r.std() * np.sqrt(252),
-        "Sortino": ex.mean() / np.sqrt((ex.clip(upper=0) ** 2).mean()) * np.sqrt(252),
-        "Max drawdown": dd.min(),
-        "Longest drawdown (days)": int(spells.max()),
-        "Calmar": cagr / -dd.min(),
-        "Beta": r.cov(b) / b.var(),
-        "Turnover / yr": turnover,
-        "Costs paid": 0.0 if trades is None else trades["cost"].sum(),
-        "Positive months": (monthly_returns(nav) > 0).mean(),
-        "Final value": nav.iloc[-1],
-    }
+    with np.errstate(divide="ignore", invalid="ignore"):  # flat series (no vol / drawdown) -> inf or NaN, quietly
+        return {
+            "CAGR": cagr,
+            "Volatility": r.std() * np.sqrt(252),
+            "Sharpe": ex.mean() / r.std() * np.sqrt(252),
+            "Sortino": ex.mean() / np.sqrt((ex.clip(upper=0) ** 2).mean()) * np.sqrt(252),
+            "Max drawdown": dd.min(),
+            "Longest drawdown (days)": int(spells.max()),
+            "Calmar": cagr / -dd.min(),
+            "Beta": r.cov(b) / b.var(),
+            "Turnover / yr": turnover,
+            "Costs paid": 0.0 if trades is None else trades["cost"].sum(),
+            "Positive months": (monthly_returns(nav) > 0).mean(),
+            "Final value": nav.iloc[-1],
+        }
 
 
 def spy_from_dividends(days):
@@ -247,9 +324,11 @@ def cap_keeper(sectors_at, invest, first_fill, daily_trim, exempt=None):
     return adjust
 
 
-def stock_signals(hist):
+def stock_signals(hist, T=None):
     """Stock trigger per name and day (PLAN.md §5): 3-day return <= stock_3d, or close below its dma-day average
-    while 20d vol > 252d vol. Fires on the first day of each spell. -> (fire DataFrame of bool, reason DataFrame)."""
+    while 20d vol > 252d vol. Fires on the first day of each spell. -> (fire DataFrame of bool, reason DataFrame).
+    T: the [triggers] values for this run."""
+    TRIG = T or globals()["TRIG"]
     drop = hist / hist.shift(3) - 1 <= TRIG["stock_3d"]
     r = np.log(hist).diff()
     weak = (hist < hist.rolling(TRIG["dma"]).mean()) & (r.rolling(20).std() > r.rolling(252).std())
@@ -264,18 +343,22 @@ def optimise(k, cov, sec, invest):
     return opt(cov, sec, invest) if k == "Min variance" else opt(cov, sec)
 
 
-def trigger_keeper(sectors_at, invest, first_fill, exempt, hist, vix, last_real, k, log):
+def trigger_keeper(sectors_at, invest, first_fill, exempt, hist, vix, last_real, k, log, trig=None):
     """fill_or_trim plus the PLAN.md §5 triggers, for optimiser k. Every signal is read on the previous trading
     day's close (the decision) and acted on today (the fill). Appends events to `log`.
     Portfolio level (one cooldown clock): 3-day return or drawdown -> emergency rebalance of the names held, weights
     from `emergency_window` days of returns, `emergency_turnover` limit; the drawdown also moves `derisk` of the
     sleeve to cash (re-armed once the drawdown is back above the threshold). VIX or vol spike -> tight caps while on.
     Re-entry: at monthly rebalances, in two halves. Stock level (a clock per name, skipped within the portfolio
-    cooldown): trim toward min_weight, excess to cash until the next rebalance."""
-    fire_on, reason = stock_signals(hist)
+    cooldown): trim toward min_weight, excess to cash until the next rebalance.
+    SPY below its spy_dma-day average (0 = off): logged on its onset only; the hedge book buys a top-up on it.
+    trig: overrides of [triggers] for this run (dashboard Settings, comparison variants)."""
+    TRIG = globals()["TRIG"] | (trig or {})
+    fire_on, reason = stock_signals(hist, TRIG)
+    spy_low = (hist["SPY"] < hist["SPY"].rolling(TRIG["spy_dma"]).mean()) if TRIG["spy_dma"] else None
     tight = (TRIG["tight_max_weight"], TRIG["tight_max_sector"])
     s = {"navs": [], "prev": None, "last_port": -10**9, "last_stock": {}, "out": 0.0, "armed": True,
-         "vix_on": False, "vol_on": False}
+         "vix_on": False, "vol_on": False, "spy_low": False}
 
     def note(dec, fill, level, trigger, action, ticker=""):
         log.append({"decision": dec, "fill": fill, "level": level, "trigger": trigger, "ticker": ticker, "action": action})
@@ -300,6 +383,11 @@ def trigger_keeper(sectors_at, invest, first_fill, exempt, hist, vix, last_real,
         if (s["vix_on"] or s["vol_on"]) and not (vix_on or vol_on):
             note(prev, d, "Portfolio", "calm again", f"caps back to {portfolio.P['max_weight']:.0%} / {portfolio.P['max_sector']:.0%}")
         s["vix_on"], s["vol_on"] = vix_on, vol_on
+        if spy_low is not None:
+            low = bool(spy_low[prev])
+            if low and not s["spy_low"]:
+                note(prev, d, "Portfolio", f"SPY < {TRIG['spy_dma']}DMA", "SPY put spread")
+            s["spy_low"] = low
         caps = tight if vix_on or vol_on else None
         if caps:
             adjust.tight_days.append(d)
@@ -383,9 +471,19 @@ def monthly_targets(path, hist, last_real, sectors_at, ks, window=None):
     return targets
 
 
-def variants(start=None, daily_trim=True):
+def variants(start=None, daily_trim=True, trig=None, hedge=None, port=None):
     """Phase 3 variants plus the five optimisers on the shared name path (read-only: needs the frozen universe
-    files from `uv run backtest.py`). -> (runs {name: (nav, cash, trades)}, metrics DataFrame, extra dict)."""
+    files from `uv run backtest.py`), Risk parity + triggers and the FULL_STRATEGIES. trig / hedge / port: overrides
+    of [triggers] / [hedging] / [portfolio] (dashboard Settings); kept in extra, so full_run (stress, comparisons)
+    uses them too. -> (runs {name: (nav, cash, trades)}, metrics DataFrame, extra dict)."""
+    port = dict(port or {})
+    with portfolio_settings(port):
+        runs, table, extra = _variants(start, daily_trim, dict(trig or {}), dict(hedge or {}))
+    extra["port"] = port
+    return runs, table, extra
+
+
+def _variants(start, daily_trim, trig, hedge):
     start = start or data.CFG["dates"]["start"]
     unis, path, log = name_path(start)
     first = next(iter(unis.values()))
@@ -421,46 +519,60 @@ def variants(start=None, daily_trim=True):
         runs[k] = run(px[names], targets[k], rf, vix, adjust=cap_keeper(sectors_at, invest, days[0], daily_trim, exempt))
         weights[k] = daily_weights(runs[k][2], px[names], runs[k][0])
     # Phase 5: the main optimiser with triggers (same names, same monthly targets)
-    main = portfolio.P["optimiser"].replace("_", " ").capitalize()
-    trig, tlog = f"{main} + triggers", []
-    keeper = trigger_keeper(sectors_at, invest, days[0], exempt, hist, vix, last_real, main, tlog)
-    runs[trig] = run(px[names], targets[main], rf, vix, adjust=keeper)
-    weights[trig] = daily_weights(runs[trig][2], px[names], runs[trig][0])
-    tight = cap_check(weights[trig].loc[keeper.tight_days], sectors_at, (TRIG["tight_max_weight"], TRIG["tight_max_sector"]))
+    main = portfolio.main()
+    trig_v, tlog = f"{main} + triggers", []
+    keeper = trigger_keeper(sectors_at, invest, days[0], exempt, hist, vix, last_real, main, tlog, trig)
+    runs[trig_v] = run(px[names], targets[main], rf, vix, adjust=keeper)
+    weights[trig_v] = daily_weights(runs[trig_v][2], px[names], runs[trig_v][0])
+    T = TRIG | trig
+    tight = cap_check(weights[trig_v].loc[keeper.tight_days], sectors_at, (T["tight_max_weight"], T["tight_max_sector"]))
     tight["days"] = len(keeper.tight_days)
     # Phase 7: the same again with the hedge book (its own triggers: they read its own NAV)
     uni_names = sorted({t for u in unis.values() for t in u["ticker"]} | set(names))
     inputs = {"px": px[names], "hist": hist, "rf": rf, "vix": vix, "targets": targets, "exempt": exempt,
               "last_real": last_real, "unis": unis,
-              "uhist": prices(uni_names + ["SPY"], asof - pd.DateOffset(years=2), days[-1]).ffill()}
+              "uhist": prices(uni_names + ["SPY"], asof - pd.DateOffset(years=2), days[-1]).ffill(),
+              "trig": trig, "hedge_cfg": hedge}
+    hedge_runs, full_logs = {}, {}
+    for k, cfg in FULL_STRATEGIES.items():
+        runs[k], flog, hedge_runs[k] = full_run(inputs, cfg)
+        full_logs[k] = pd.DataFrame(flog, columns=["decision", "fill", "level", "trigger", "ticker", "action"])
+        weights[k] = daily_weights(runs[k][2], px[names], runs[k][0])
     full = "Full strategy"
-    runs[full], flog, (hlog, hbook, hdaily) = full_run(inputs)
-    weights[full] = daily_weights(runs[full][2], px[names], runs[full][0])
+    hlog, hbook, hdaily = hedge_runs[full]
     spy_ret = px["SPY"].pct_change()
     rows = {k: metrics(nav, rf, spy_ret, trades) for k, (nav, _, trades) in runs.items()}
-    rows[full] = with_hedge(rows[full], hlog, hdaily, runs[full][0])
+    for k, (hl, _, hd) in hedge_runs.items():
+        rows[k] = with_hedge(rows[k], hl, hd, runs[k][0])
     table = pd.DataFrame(rows).T
     caps = pd.DataFrame({k: cap_check(w, sectors_at) for k, w in weights.items()}).T
     triggers = pd.DataFrame(tlog, columns=["decision", "fill", "level", "trigger", "ticker", "action"])
     extra = inputs | {"unis": unis, "path": path, "log": log, "targets": targets, "weights": weights, "caps": caps,
-             "triggers": triggers, "trigger_variant": trig, "tight_caps": tight, "full_variant": full,
-             "full_triggers": pd.DataFrame(flog, columns=triggers.columns), "hedge_log": hlog, "hedge_book": hbook,
-             "hedge_daily": hdaily,
+             "triggers": triggers, "trigger_variant": trig_v, "tight_caps": tight, "full_variant": full,
+             "full_triggers": full_logs[full], "hedge_log": hlog, "hedge_book": hbook, "hedge_daily": hdaily,
+             "full_strategies": list(FULL_STRATEGIES), "hedge_runs": hedge_runs, "full_trigger_logs": full_logs,
              "px": px[names], "hist": hist, "rf": rf, "vix": vix}
     return runs, table, extra
 
 
 def full_run(extra, cfg=None, hedged=True, state=None, opt=None):
     """Risk parity + triggers + the hedge book, on the inputs variants() keeps in `extra`. cfg: [hedging] overrides
-    (hedging.VARIANTS). opt: another optimiser (a portfolio.OPTIMISERS key; validate.py). hedged=False: no hedge
+    (hedging.VARIANTS), on top of extra's own (dashboard Settings); its "triggers" entry overrides [triggers]. opt: another optimiser (a portfolio.OPTIMISERS key; validate.py). hedged=False: no hedge
     book (= "Risk parity + triggers"). state (stress.py): a dict that gets
     the end state (positions, cash, both keepers, last day); if it already holds one, the run carries on from it on
     the days after state["day"] (pass a copy: it is updated in place).
     -> ((nav, cash, trades), trigger log, (hedge log, book, daily) or None)."""
+    with portfolio_settings(extra.get("port")):
+        return _full_run(extra, cfg, hedged, state, opt)
+
+
+def _full_run(extra, cfg, hedged, state, opt):
     px, vix, sectors_at = extra["px"], extra["vix"], sector_lookup()
-    main, flog = opt or portfolio.P["optimiser"].replace("_", " ").capitalize(), []
+    main, flog = opt or portfolio.main(), []
+    cfg = extra.get("hedge_cfg", {}) | (cfg or {})
+    trig = extra.get("trig", {}) | cfg.pop("triggers", {})
     keeper = trigger_keeper(sectors_at, 1 - CAP["reserve"], px.index[0], extra["exempt"], extra["hist"], vix,
-                            extra["last_real"], main, flog)
+                            extra["last_real"], main, flog, trig)
     hedge, hout = None, None
     if hedged:
         mark, trade, hout = hedging.keeper(px.index, extra["uhist"], extra["unis"], flog, vix, cfg, sectors_at)

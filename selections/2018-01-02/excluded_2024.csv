@@ -1,7 +1,7 @@
 ticker,reason
+AMCR,price below min
 ANSS,no prices
 CEG,short history
-CTVA,price below min
 EQR,no prices
 GEHC,short history
 KVUE,short history
@@ -17,7 +17,6 @@ AES,illiquid
 AIZ,illiquid
 AKAM,illiquid
 ALLE,illiquid
-AMCR,illiquid
 AME,illiquid
 AMP,illiquid
 AOS,illiquid
@@ -43,6 +42,7 @@ CAG,illiquid
 CBOE,illiquid
 CBRE,illiquid
 CDAY,illiquid
+CDW,illiquid
 CE,illiquid
 CF,illiquid
 CFG,illiquid

@@ -77,3 +77,15 @@ button:focus-visible, [role="tab"]:focus-visible { outline: 2px solid var(--core
   .stApp h1 { font-size: 1.9rem; }
 }
 .stApp .muted { color: var(--muted); }
+/* Loading bar: every spinner (st.spinner and the cached functions' "Running..." messages) gets a sliding bar
+   under its text instead of the spinning circle. */
+[data-testid="stSpinnerIcon"] { display: none !important; }
+[data-testid="stSpinner"] { position: relative; padding-bottom: 14px; }
+[data-testid="stSpinner"]::after {
+  content: ""; position: absolute; left: 0; bottom: 0; height: 5px; width: min(520px, 100%); border-radius: 3px;
+  background: linear-gradient(90deg, transparent, var(--core), transparent) no-repeat, var(--rule);
+  background-size: 35% 100%, 100% 100%;
+  animation: loading-bar 1.3s ease-in-out infinite;
+}
+@keyframes loading-bar { from { background-position: -50% 0, 0 0; } to { background-position: 150% 0, 0 0; } }
+@media (prefers-reduced-motion: reduce) { [data-testid="stSpinner"]::after { animation-duration: 4s; } }

@@ -100,6 +100,12 @@ OPTIMISERS = {"Equal weight": equal_weight, "Inverse vol": inverse_vol, "Risk pa
               "Min variance": min_variance, "HRP": hrp}
 
 
+def main():
+    """The main optimiser's OPTIMISERS key ([portfolio] optimiser is snake case: risk_parity -> "Risk parity",
+    hrp -> "HRP")."""
+    return next(k for k in OPTIMISERS if k.lower().replace(" ", "_") == P["optimiser"])
+
+
 def risk_contributions(w, cov):
     """Share of portfolio variance from each name (sums to 1)."""
     w = w.reindex(cov.index, fill_value=0.0)

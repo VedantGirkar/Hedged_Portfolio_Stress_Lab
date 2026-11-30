@@ -39,8 +39,14 @@ LABELS = {"SPY": "Market (SPY)", **{etf: f"{sec} ({etf})" for sec, etf in SECTOR
 SEMIS = "Information Technology"  # only these names get a semis beta
 PROXY = {"XLC": ["IYZ", "XLK"], "XLRE": ["IYR"], "SOXX": ["XLK"]}  # before the ETF existed; then SPY's return
 SHAPES = ["linear", "front-loaded", "V", "L", "stair-step"]
-MAIN = portfolio.P["optimiser"].replace("_", " ").capitalize()
-VARIANT = {True: "Full strategy", False: f"{MAIN} + triggers"}
+MAIN = portfolio.main()
+VARIANT = {True: "Full strategy", False: f"{MAIN} + triggers"}  # the saved presets' two runs (uv run stress.py)
+
+
+def strategy(name):
+    """Strategy name -> (hedged, [hedging] overrides) for backtest.full_run: one of backtest.FULL_STRATEGIES, or
+    "<optimiser> + triggers" (no hedge book)."""
+    return (True, backtest.FULL_STRATEGIES[name]) if name in backtest.FULL_STRATEGIES else (False, {})
 
 # Historical episodes, first stress day -> trough. In-sample ones are also shown as they happened.
 HISTORY = {
@@ -213,9 +219,9 @@ def factor_path(sp, T, rng, spread=False):
     else:
         n, cs = sp["days"], boosted(cov, sp["vol"], sp["corr"])
         total = conditional(sp["shocks"], cs)
-        if spread:
-            s = list(sp["shocks"])
-            o = [k for k in FACTORS if k not in s]
+        s = list(sp["shocks"])
+        o = [k for k in FACTORS if k not in s]
+        if spread and o:  # every factor set by hand: nothing left to draw
             c = (cs.loc[o, o].to_numpy()
                  - cs.loc[o, s].to_numpy() @ np.linalg.solve(cs.loc[s, s].to_numpy(), cs.loc[s, o].to_numpy()))
             total[o] += rng.multivariate_normal(np.zeros(len(o)), c * n)
@@ -266,21 +272,24 @@ def scenario_frame(f, T, growth):
 
 # ---------- one scenario path ----------
 
-def saved(extra, T):
-    """Full strategy, hedged and unhedged, run up to the last trading day <= T. Stress paths start from deep copies
-    of these end states. -> {"T", "state": {hedged: state}, "nav": {hedged: nav}, "cash": {hedged: cash}}."""
+def saved(extra, T, names=tuple(VARIANT.values())):
+    """Each strategy in `names` (see strategy()) run up to the last trading day <= T. Stress paths start from deep
+    copies of these end states. -> {"T", "state": {name: state}, "nav": {name: nav}, "cash": {name: cash}}."""
     ex = extra | {"px": extra["px"].loc[:T]}
     out = {"T": ex["px"].index[-1], "state": {}, "nav": {}, "cash": {}}
-    for hedged in (True, False):
+    for name in names:
+        hedged, cfg = strategy(name)
         st = {}
-        (nav, cash, _), _, _ = backtest.full_run(ex, hedged=hedged, state=st)
-        out["state"][hedged], out["nav"][hedged], out["cash"][hedged] = st, nav, cash
+        (nav, cash, _), _, _ = backtest.full_run(ex, cfg, hedged=hedged, state=st)
+        out["state"][name], out["nav"][name], out["cash"][name] = st, nav, cash
     return out
 
 
-def book_value(state):
-    """Hedge book value in a saved state (marked on its last day)."""
-    return sum(p["shares"] * float(p["sg"] @ p["m"]["price"]) for p in state["hedge"]["pos"]) if state["hedge"] else 0.0
+def book_value(state, spy):
+    """Hedge book value in a saved state (marked on its last day): the options plus any overlay SPY shares (spy:
+    SPY's adj_close on that day)."""
+    h = state["hedge"]
+    return (sum(p["shares"] * float(p["sg"] @ p["m"]["price"]) for p in h["pos"]) + h.get("q", 0.0) * spy) if h else 0.0
 
 
 def name_path(holdings, eligible, uhist, last_real, decisions, days, sectors_at):
@@ -355,21 +364,24 @@ def market(extra, base, sp, seed, spread=False):
 
 
 def run_path(extra, base, sp, seed, spread=False):
-    """One path from the saved state through the full strategy, hedged and unhedged.
-    -> ({hedged: {nav, cash, trades, flog, hedge, start}}, spy path from T, inputs, info)."""
+    """One path from the saved states through each saved strategy.
+    -> ({name: {nav, cash, trades, flog, hedge, start}}, spy path from T, inputs, info)."""
     inputs, frames, info = market(extra, base, sp, seed, spread)
     out, T = {}, base["T"]
-    options.use(frames, inputs["vix"], info["rate"])
-    try:
-        for hedged in (True, False):
-            st = copy.deepcopy(base["state"][hedged])
-            start = st["shares"].copy()
-            (nav, cash, trades), flog, h = backtest.full_run(inputs, hedged=hedged, state=st)
-            out[hedged] = {"nav": pd.concat([base["nav"][hedged].iloc[-1:], nav]),
-                           "cash": pd.concat([base["cash"][hedged].iloc[-1:], cash]),
-                           "trades": trades, "flog": flog, "hedge": h, "start": start}
-    finally:
-        options.use()
+    # options.SCENARIO is module-wide: hold the run lock so no other dashboard run prices on the stressed market
+    with backtest._SETTINGS_LOCK:
+        options.use(frames, inputs["vix"], info["rate"])
+        try:
+            for name, state in base["state"].items():
+                hedged, cfg = strategy(name)
+                st = copy.deepcopy(state)
+                start = st["shares"].copy()
+                (nav, cash, trades), flog, h = backtest.full_run(inputs, cfg, hedged=hedged, state=st)
+                out[name] = {"nav": pd.concat([base["nav"][name].iloc[-1:], nav]),
+                             "cash": pd.concat([base["cash"][name].iloc[-1:], cash]),
+                             "trades": trades, "flog": flog, "hedge": h, "start": start}
+        finally:
+            options.use()
     return out, inputs["hist"]["SPY"].loc[T:], inputs, info
 
 
@@ -386,8 +398,13 @@ def summary(nav, n, spy, flog, hedge=None, book0=0.0):
            "Portfolio triggers": sum(1 for e in flog if e["level"] == "Portfolio" and nav.index[0] < e["fill"] <= end)}
     if hedge is not None:
         log, _, daily = hedge
-        cash = log.loc[(log["date"] > nav.index[0]) & (log["date"] <= end), "cash"].sum()
-        row["Hedge P&L"] = (cash + daily.loc[:end, "book"].iloc[-1] - book0) / nav.iloc[0]
+        days = (log["date"] > nav.index[0]) & (log["date"] <= end)
+        cash = log.loc[days, "cash"].sum()
+        book = daily.loc[:end, "book"].iloc[-1]
+        if "overlay_flow" in daily:  # SPY overlay: its trades' cash and its value, like the options'
+            cash += daily.loc[(daily.index > nav.index[0]) & (daily.index <= end), "overlay_flow"].sum()
+            book += daily.loc[:end, "overlay_value"].iloc[-1]
+        row["Hedge P&L"] = (cash + book - book0) / nav.iloc[0]
     return row
 
 
@@ -396,18 +413,12 @@ def trade_log(res, inputs, info):
     else the portfolio trigger that filled that day, the monthly rebalance, or a daily cap trim."""
     t = res["trades"]
     t = t[t["notional"] >= 1.0]  # float dust left by a full sale, not a real trade
-    names = {(e["date"], e["ticker"]): e["reason"] for e in info["names"]}
-    trig = {}
-    for e in res["flog"]:
-        if e["level"] == "Portfolio":
-            trig.setdefault(e["fill"], f"{e['trigger']}: {e['action']}")
-    monthly = set(inputs["targets"][MAIN])
     k = info["traded"].reindex(t["ticker"]).fillna(1.0).to_numpy()
     return pd.DataFrame({
         "date": t["date"], "ticker": t["ticker"], "sector": info["sectors"].reindex(t["ticker"]).to_numpy(),
         "side": t["side"], "shares": t["shares"] / k, "price": t["price"] * k, "notional": t["notional"],
-        "reason": [names.get((d, x)) or trig.get(d) or ("monthly rebalance" if d in monthly else "cap trim")
-                   for d, x in zip(t["date"], t["ticker"])]}).reset_index(drop=True)
+        "reason": backtest.trade_reasons(t, info["names"], res["flog"], set(inputs["targets"][MAIN]))
+        }).reset_index(drop=True)
 
 
 def holdings(res, px, info):
@@ -434,24 +445,25 @@ def holdings(res, px, info):
 
 
 def scenario(extra, base, sp, seed=None):
-    """Deterministic path (seed) for one scenario. -> dict: rows {variant: summary}, navs, events (Full strategy),
-    trades and holdings {variant: DataFrame}, moves (each factor's move over the stress days), n."""
+    """Deterministic path (seed) for one scenario. -> dict: rows {variant: summary}, navs, events (the first hedged
+    strategy), trades and holdings {variant: DataFrame}, moves (each factor's move over the stress days), n."""
     seed = sp.get("seed", data.CFG["seed"]) if seed is None else seed
     out, spy, inputs, info = run_path(extra, base, sp, seed)
-    n = info["n"]
-    res = {"rows": {}, "navs": {"SPY": spy / spy.iloc[0] * out[True]["nav"].iloc[0]}, "trades": {}, "holdings": {},
+    n, first = info["n"], next(iter(out.values()))
+    spy0 = extra["uhist"]["SPY"].loc[:base["T"]].iloc[-1]
+    res = {"rows": {}, "navs": {"SPY": spy / spy.iloc[0] * first["nav"].iloc[0]}, "trades": {}, "holdings": {},
            "n": n, "moves": pd.DataFrame({"factor": [LABELS[k] for k in FACTORS],
                                           "move": [move_text(k, v) for k, v in info["moves"].items()],
                                           "given": [k in sp.get("shocks", {}) for k in FACTORS]})}
-    for hedged, o in out.items():
-        v = VARIANT[hedged]
-        res["rows"][v] = summary(o["nav"], n, spy, o["flog"], o["hedge"],
-                                 book_value(base["state"][hedged]) if hedged else 0.0)
+    for v, o in out.items():
+        res["rows"][v] = summary(o["nav"], n, spy, o["flog"], o["hedge"], book_value(base["state"][v], spy0))
         res["navs"][v] = o["nav"]
         res["trades"][v] = trade_log(o, inputs, info)
         res["holdings"][v] = holdings(o, inputs["px"], info)
     res["navs"] = pd.DataFrame(res["navs"])
-    res["events"] = events(out[True], n)
+    hedged = [v for v in out if strategy(v)[0]]
+    res["events"] = events(out[hedged[0]], n) if hedged else pd.DataFrame(columns=["date", "what", "detail"])
+    res["events_of"] = hedged[0] if hedged else None
     return res
 
 
@@ -471,14 +483,14 @@ def events(o, n):
 def monte_carlo(extra, base, sp, paths, seed=None):
     """`paths` paths with seeds seed+1... -> (navs {variant: DataFrame days × path}, summaries DataFrame)."""
     seed = sp.get("seed", data.CFG["seed"]) if seed is None else seed
-    navs, rows = {v: {} for v in VARIANT.values()}, []
+    navs, rows = {v: {} for v in base["state"]}, []
+    spy0 = extra["uhist"]["SPY"].loc[:base["T"]].iloc[-1]
     for i in range(paths):
         out, spy, _, info = run_path(extra, base, sp, seed + 1 + i, spread=True)
-        for hedged, o in out.items():
-            navs[VARIANT[hedged]][i] = o["nav"]
-            b0 = book_value(base["state"][hedged]) if hedged else 0.0
-            rows.append({"path": i, "variant": VARIANT[hedged]} | summary(o["nav"], info["n"], spy, o["flog"],
-                                                                         o["hedge"], b0))
+        for v, o in out.items():
+            navs[v][i] = o["nav"]
+            rows.append({"path": i, "variant": v} | summary(o["nav"], info["n"], spy, o["flog"], o["hedge"],
+                                                             book_value(base["state"][v], spy0)))
     return {v: pd.DataFrame(p) for v, p in navs.items()}, pd.DataFrame(rows)
 
 
@@ -515,9 +527,10 @@ def check(runs, extra, days=60):
     end = full.index[full.index.get_loc(T) + days]
     base = saved(extra, T)
     ok = True
-    for hedged, v in VARIANT.items():
-        st = copy.deepcopy(base["state"][hedged])
-        (nav, _, _), _, _ = backtest.full_run(extra | {"px": extra["px"].loc[:end]}, hedged=hedged, state=st)
+    for v in base["state"]:
+        hedged, cfg = strategy(v)
+        st = copy.deepcopy(base["state"][v])
+        (nav, _, _), _, _ = backtest.full_run(extra | {"px": extra["px"].loc[:end]}, cfg, hedged=hedged, state=st)
         gap = (nav - runs[v][0].reindex(nav.index)).abs().max() / nav.iloc[0]
         ok &= gap < 1e-6
         print(f"Check: {v} from a saved state on {T:%Y-%m-%d}, {days} days: max gap {gap:.1e} of value -> "
@@ -566,6 +579,7 @@ def main():
     print(f"\nHedged beats unhedged on max drawdown in {better:.0%} of {len(full)} scenario runs. "
           f"Hedge P&L and recovery: stress days only / until back to the value on {T:%Y-%m-%d}.")
     OUT.mkdir(exist_ok=True)
+    (OUT / "start.txt").write_text(data.CFG["dates"]["start"])  # the dashboard shows results for this start only
     table.assign(T=T).to_parquet(OUT / "summary.parquet")
     pd.concat(keep["navs"]).rename_axis("date").reset_index().to_parquet(OUT / "paths.parquet")
     for k in ["events", "trades", "holdings", "moves"]:

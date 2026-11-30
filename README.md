@@ -22,6 +22,14 @@ uv run hedging.py       # hedge log, budget check, comparison hedge designs
 uv run stress.py        # every stress preset, hedged vs unhedged (--paths N adds Monte Carlo)
 uv run validate.py      # walk-forward: 48 settings × the full history (~30 min), then the report
 uv run streamlit run app.py
+```
+
+**Another start date:** prefix any script with `START=YYYY-MM-DD` (e.g. `START=2020-01-02 uv run backtest.py`
+builds that start's universes and runs it); the dashboard's *Start date* box lists every start built so far. Saved
+stress and walk-forward results show only for the start they were run on. Starts before 2018 need
+`START=<date> uv run data.py` first (prices are cached for index members since 2018).
+
+```bash
 uv run pytest
 ```
 
@@ -58,24 +66,26 @@ The tab also shows which settings were chosen each year (stability) and whole-pe
 Option prices in every run use only smiles fitted up to the start of each month, so no year sees later option
 data.
 
-**Results (run 2026-11-27, data to 2026-11-24).** Out of sample, 31 Dec 2020 → 24 Nov 2026:
+**Results (run 2026-11-28, after the split-adjusted price filter fix, with switching costs, data to 2026-11-24).**
+Out of sample, 31 Dec 2020 → 24 Nov 2026:
 
 | | CAGR | Volatility | Sharpe | Max drawdown | Calmar |
 |---|---|---|---|---|---|
-| **Walk-forward (out of sample)** | **15.4%** | **13.1%** | **0.89** | **−15.2%** | **1.01** |
-| Best in hindsight (risk parity, 126d cov, DD −10%, puts 100% @ 95%) | 17.1% | 12.7% | 1.03 | −14.5% | 1.18 |
-| Config defaults (risk parity, 252d cov, DD −10%, puts 100% @ 90%) | 16.4% | 13.2% | 0.95 | −15.6% | 1.05 |
+| **Walk-forward (out of sample)** | **16.5%** | **12.8%** | **0.99** | **−16.0%** | **1.03** |
+| Best in hindsight (risk parity, 126d cov, DD −10%, puts 100% @ 95%) | 17.5% | 12.7% | 1.06 | −14.2% | 1.23 |
+| Config defaults (risk parity, 126d cov, DD −10%, puts 100% @ 90%) | 15.7% | 13.1% | 0.92 | −16.0% | 0.98 |
 | SPY buy & hold | 13.2% | 16.9% | 0.61 | −24.5% | 0.54 |
 
-- **It holds up out of sample.** The walk-forward beats SPY by about 2.2 points a year with a lower volatility
-  and well under two-thirds of SPY's drawdown. Its worst test year was 2022 at +1.1%, when SPY fell about 18%.
-- **Hindsight is worth about 1.7 points a year.** That is the gap between the out-of-sample curve and the best
+- **It holds up out of sample.** Over 2021–26 the walk-forward beats SPY by about 3.3 points a year with a lower
+  volatility and about two-thirds of SPY's drawdown. Its worst test year was 2022 at +0.4%, when SPY fell about 18%.
+- **Hindsight is worth about 1 point a year.** That is the gap between the out-of-sample curve and the best
   setting picked knowing the whole period: the honest cost of having to choose settings in advance.
-- **The settings are stable.** The covariance lookback (126 days), the drawdown trigger (−10%) and the put size
-  (100%) were picked in every year. The optimiser left risk parity once (inverse vol for 2023). The put strike
-  switched between 90% and 95% three times.
+- **The settings are stable.** Risk parity, the covariance lookback (126 days), the drawdown trigger (−10%) and the
+  put size (100%) were picked in every year. The put strike switched once, from 90% to 95% for 2023.
+  Part of that stability is COVID: in every training window, March 2020 is the max drawdown for 46 of the 48
+  settings, so the Calmar pick mostly ranks how each setting handled that one crash.
 - **Most settings barely matter.** Averaged over the rest, the drawdown trigger, put size, put strike and lookback
-  each move whole-period Calmar by 0.01 at most. Only the optimiser does: risk parity 0.65, inverse vol 0.60,
+  each move whole-period Calmar by 0.01 at most. Only the optimiser does: risk parity 0.67, inverse vol 0.63,
   HRP 0.56. Flat sensitivity means the result does not hinge on a lucky parameter choice.
 
 ## Known limits
@@ -85,8 +95,8 @@ data.
 - **2018–19 option prices** use the 2020 smile fit: DoltHub chains start in 2020, so there is nothing earlier.
 - **Model-priced options.** European Black-Scholes on a fitted smile, not traded prices; SPY 85–92.5% puts are
   within ~9% of real mids, single stocks within 4–6 vol points.
-- **Walk-forward switching** chains return streams at year ends; the trades needed to move between settings are
-  not charged.
+- **Walk-forward switching** is charged as a full round trip of the stocks at 5 bps (0.10% of value, an upper
+  bound) on each of the 3 year-end changes; re-striking the base puts on a switch (~0.02%) is not.
 - **No earnings trigger** (no verified earnings-date source).
 - **Stress paths** keep the universe and index membership as on the injection day.
 

@@ -53,7 +53,7 @@ max_weight = 0.15          # caps are on total value (stocks + reserve)
 min_weight = 0.01          # below this the name gets no weight
 max_sector = 0.30
 turnover = 0.20            # one-way per monthly rebalance, swaps included; index exits, adds and cap trims are exempt
-cov_window = 252
+cov_window = 126           # picked by the walk-forward in every test year 2021–26 (was 252)
 winsor = 0.01              # returns clipped at 1% / 99% before Ledoit-Wolf
 
 [risk]
@@ -80,6 +80,7 @@ emergency_turnover = 0.40  # one-way limit on emergency rebalances
 emergency_window = 63      # "recent vol": covariance window (trading days) for emergency rebalances
 tight_max_weight = 0.10    # caps while VIX / vol trigger is on
 tight_max_sector = 0.25
+spy_dma = 0                # > 0: SPY close below its average over this many days -> SPY put spread (top-up); 0 = off
 
 [options]
 # PLAN.md §7, §16. base = GARCH_i × clip(VIX / GARCH_SPY, vix_clip); ATM = premium × base^power;
@@ -125,6 +126,11 @@ half_spread = 0.03         # of premium per share, minimum min_spread; half_spre
 half_spread_stress = 0.06
 min_spread = 0.05
 # Comparison variants switch these on (hedging.VARIANTS); the defaults are the Full strategy.
+overlay = "none"           # SPY overlay: none, delta (delta hedging) or gamma (gamma scalping); see hedging.py.
+                           # backtest.FULL_STRATEGIES runs "Full + delta hedging" and "Full + gamma scalping" too
+delta_target = 0.7         # delta hedging: whole-book market exposure held at this x the beta-adjusted stocks
+delta_band = 0.05          # delta hedging: re-hedge only when the SPY shares are this x stock value off target
+gamma_band = 0.05          # gamma scalping: same, for the scalping shares
 sizing = "notional"        # base put size: notional (ratio × exposure ÷ spot), delta, or delta_gamma
 shock = 0.10               # delta_gamma: the fall whose loss the puts' delta + gamma gain should match
 collar_call = 0.0          # > 0: also sell calls at this × spot on the base puts' shares (collar); 0 = off

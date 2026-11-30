@@ -14,7 +14,15 @@ do not refill it. Top-ups and stock spreads leave room for the next base roll, s
 Strikes and spots are traded prices (options.spot), not the dividend-adjusted closes the stock engine uses.
 
 Comparison variants (VARIANTS) change a few [hedging] settings: the old design, a collar (short calls fund the
-base puts), sector ETF puts, and the base sized by delta or delta-gamma instead of notional.
+base puts), sector ETF puts, the base sized by delta or delta-gamma instead of notional, and more sensitive
+triggers.
+
+Optional SPY overlay (`overlay`; backtest.FULL_STRATEGIES runs both as strategies of their own), traded at each
+close when it is more than its band (delta_band / gamma_band) of the stock value away from its target:
+    delta   delta hedging: SPY shares keep the whole book's market exposure (beta-adjusted stocks + SPY puts' delta
+            + the shares) at delta_target × the stocks' beta-adjusted exposure
+    gamma   gamma scalping: SPY shares undo the drift of the SPY puts' delta since each was bought (buy SPY as the
+            puts gain delta in a fall, sell as they lose it), banking the swings; stock exposure is left alone
 """
 import numpy as np
 import pandas as pd
@@ -24,8 +32,8 @@ import options
 import portfolio
 
 H, COSTS = data.CFG["hedging"], data.CFG["costs"]
-TOPUP_TRIGGERS = ("3-day", "drawdown", "VIX", "20d vol")  # portfolio trigger onsets that buy a top-up spread
-LOG_COLS = ["date", "layer", "ticker", "action", "contracts", "strike", "short", "expiry", "price", "cash", "cost",
+TOPUP_TRIGGERS = ("3-day", "drawdown", "VIX", "20d vol", "SPY <")  # portfolio trigger onsets that buy a top-up spread
+LOG_COLS = ["date", "id", "layer", "ticker", "action", "contracts", "strike", "short", "expiry", "price", "cash", "cost",
             "budget_used"]
 SECTOR_ETF = {"Information Technology": "XLK", "Financials": "XLF", "Health Care": "XLV", "Energy": "XLE",
               "Consumer Discretionary": "XLY", "Consumer Staples": "XLP", "Industrials": "XLI", "Materials": "XLB",
@@ -37,6 +45,8 @@ VARIANTS = {  # setting overrides on top of [hedging]; "Full strategy" is the de
     "Sector ETF puts": {"sector_near": 0.25},
     "Delta sizing": {"sizing": "delta"},
     "Delta-gamma sizing": {"sizing": "delta_gamma"},
+    "Sensitive triggers": {"triggers": {"port_3d": -0.03, "drawdown": -0.07, "vix": 25, "rv_ratio": 1.5,
+                                        "cooldown": 3, "spy_dma": 200}},
 }
 
 
@@ -140,14 +150,14 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
     A position is a long put, a put spread (long + short put) or a short call (collar), all on one underlying."""
     h = H | (cfg or {})
     exps = expiries(days)
-    s = {"pos": [], "spent": [], "blocked": False, "base_cost": 0.0, "id": 0}
+    s = {"pos": [], "spent": [], "blocked": False, "base_cost": 0.0, "id": 0, "q": 0.0}  # q: overlay SPY shares
     out = {"log": [], "book": [], "daily": [], "state": s}  # state: saved and restored for stress runs
 
     def spent(d, layer=None):
         return sum(a for t, lay, a in s["spent"] if t > d - pd.Timedelta(days=365) and layer in (None, lay))
 
     def note(d, p, action, n, price, cash, cost, total):
-        out["log"].append({"date": d, "layer": p["layer"], "ticker": p["ticker"], "action": action, "contracts": n,
+        out["log"].append({"date": d, "id": p["id"], "layer": p["layer"], "ticker": p["ticker"], "action": action, "contracts": n,
                            "strike": p["strikes"][0], "short": p["strikes"][1] if len(p["strikes"]) > 1 else np.nan,
                            "expiry": p["expiry"], "price": price, "cash": cash, "cost": cost,
                            "budget_used": spent(d) / total if total else np.nan})
@@ -182,7 +192,8 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
             return 0.0
         s["id"] += 1
         p = {"id": s["id"], "layer": layer, "ticker": ticker, "strikes": list(m["spot"] * np.array(mny)), "sg": sg,
-             "kind": kind, "expiry": expiry, "n": n, "shares": 100.0 * n, "opened": d, "m": m}
+             "kind": kind, "expiry": expiry, "n": n, "shares": 100.0 * n, "opened": d, "m": m,
+             "d0": float(sg @ m["delta"])}  # delta per share when bought: the gamma overlay's anchor
         cost = p["shares"] * (per_share - mid) + n * len(mny) * h["commission"]
         paid = p["shares"] * mid + cost
         s["pos"].append(p)
@@ -206,16 +217,39 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
                 s["pos"].remove(p)
                 note(d, p, "Expire", p["n"], v / p["shares"], v, 0.0, None)
                 cash += v
-        return cash, sum(value(p, p["m"]) for p in s["pos"])
+        return cash, sum(value(p, p["m"]) for p in s["pos"]) + s["q"] * px.at[d, "SPY"]
+
+    def overlay(d, prev, held, exposure, cash):
+        """SPY shares for the delta / gamma overlay, valued on adj_close (dividends included). -> cash flow, shares
+        traded. shortcut: reads the close it trades at (a market-on-close hedge); a one-day lag would cost a little.
+        Buys are capped at the cash on hand (no borrowing); shorts' proceeds stay in cash."""
+        S = px.at[d, "SPY"]
+        spy = [p for p in s["pos"] if p["ticker"] == "SPY"]
+        dollar = lambda p, dl: p["shares"] * dl * p["m"]["spot"]  # traded-price dollars ~ adj dollars for SPY
+        if h["overlay"] == "delta":
+            puts = sum(dollar(p, float(p["sg"] @ p["m"]["delta"])) for p in spy)
+            want = (h["delta_target"] * exposure - exposure - puts) / S
+        else:
+            want = sum(dollar(p, p.get("d0", float(p["sg"] @ p["m"]["delta"])) - float(p["sg"] @ p["m"]["delta"]))
+                       for p in spy) / S
+        trade_ = want - s["q"]
+        if abs(trade_) * S <= h[f"{h['overlay']}_band"] * held.sum():
+            return 0.0, 0.0
+        if trade_ > 0:
+            trade_ = min(trade_, max(cash, 0.0) / S)
+        bps = COSTS["slippage_bps_stress"] if vix[d] > COSTS["stress_vix"] else COSTS["slippage_bps"]
+        s["q"] += trade_
+        return -trade_ * S - abs(trade_) * S * bps / 1e4, trade_
 
     def trade(d, cash, values, rebalance):
         i = days.get_loc(d)
         prev = days[i - 1] if i else d  # decision day: signals use its close
-        book = sum(value(p, p["m"]) for p in s["pos"])
+        book = sum(value(p, p["m"]) for p in s["pos"]) + s["q"] * px.at[d, "SPY"]
         total = cash + values.sum() + book
         flow = 0.0
         held = values[values > 0]
         nxt = expiry_after(exps, d)
+        exposure = None
 
         # 1. closes: stock puts on names sold, the roll, monetisation (long puts only)
         rebuy = []
@@ -231,9 +265,10 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
         # 2. reserve floor: below it between resets -> no new hedges until the next monthly reset
         # shortcut: the floor reads all cash, including the drawdown de-risk cash, so it rarely binds while de-risked
         s["blocked"] = (s["blocked"] and not rebalance) or (cash + flow) / total < h["reserve_floor"]
-        if not s["blocked"] and len(held):
+        if len(held) and (not s["blocked"] or h["overlay"] != "none"):
             beta = betas(px, prev, held.index)
             exposure = float((held * beta.reindex(held.index).fillna(1.0)).sum())
+        if not s["blocked"] and len(held):
             spy = options.spot("SPY", d)
             room = h["budget"] * total - spent(d)
 
@@ -285,6 +320,11 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
                 flow -= buy(d, "top-up", "SPY", h["topup_strikes"], exp, h["topup_ratio"] * exposure / spy, free,
                             total, "Rebuy" if old else "Buy")
 
+        ov_flow = ov_traded = 0.0
+        if h["overlay"] != "none" and len(held):  # 4. SPY overlay, after the options so it sees today's book
+            ov_flow, ov_traded = overlay(d, prev, held, exposure, cash + flow)
+            flow += ov_flow
+
         book = 0.0
         for p in s["pos"]:
             m, sg = p["m"], p["sg"]
@@ -299,9 +339,12 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
                                 "gamma": p["shares"] * float(sg @ m["gamma"]),
                                 "vega": p["shares"] * float(sg @ m["vega"]) / 100,
                                 "theta": p["shares"] * float(sg @ m["theta"]) / 365})
-        out["daily"].append({"date": d, "book": book, "spent_12m": spent(d), "total": cash + flow + values.sum() + book,
-                             "cash": cash + flow, "blocked": s["blocked"]})
-        return flow, book
+        ov = s["q"] * px.at[d, "SPY"]
+        out["daily"].append({"date": d, "book": book, "spent_12m": spent(d),
+                             "total": cash + flow + values.sum() + book + ov, "cash": cash + flow,
+                             "blocked": s["blocked"], "overlay_shares": s["q"], "overlay_value": ov,
+                             "overlay_flow": ov_flow, "overlay_traded": ov_traded})
+        return flow, book + ov
 
     return mark_book, trade, out
 
@@ -315,13 +358,14 @@ def frames(out):
 
 
 def summary(log, daily, nav):
-    """Premium paid (net of call credits), payoffs received, net hedge P&L (cash flows + book value at the end),
-    and both per year as a share of average value."""
+    """Premium paid (net of call credits), payoffs received, net hedge P&L (option cash flows + book value at the
+    end, plus the SPY overlay's), and both per year as a share of average value."""
     years = (nav.index[-1] - nav.index[0]).days / 365.25
     paid = -log.loc[log["cash"] < 0, "cash"].sum()
     got = log.loc[log["cash"] > 0, "cash"].sum()
-    pnl = log["cash"].sum() + daily["book"].iloc[-1]
-    return {"premium paid": paid, "received": got, "costs": log["cost"].sum(), "hedge P&L": pnl,
+    ov = daily["overlay_flow"].sum() + daily["overlay_value"].iloc[-1] if "overlay_flow" in daily else 0.0
+    pnl = log["cash"].sum() + daily["book"].iloc[-1] + ov
+    return {"premium paid": paid, "received": got, "costs": log["cost"].sum(), "hedge P&L": pnl, "overlay P&L": ov,
             "cost / yr of avg value": paid / nav.mean() / years, "P&L / yr of avg value": pnl / nav.mean() / years}
 
 
@@ -331,10 +375,82 @@ def budget_check(log):
     return float(buys["budget_used"].max()) if len(buys) else 0.0
 
 
+OUTCOMES = {"Monetise": "monetised", "Roll": "rolled", "Close (roll date)": "rolled",
+            "Close (stock sold)": "closed: stock sold"}
+
+
+def positions(log, book):
+    """One row per position (log id): layer, ticker, kind, opened, closed (last book day while open), strike, short,
+    expiry, contracts, paid, received, value (still open: its last mark), net (received + value - paid), exit (last
+    action, "" while open) and outcome: rolled, monetised, paid at expiry, expired worthless, closed, or open."""
+    if log.empty:
+        return pd.DataFrame(columns=["id", "layer", "ticker", "kind", "opened", "closed", "strike", "short", "expiry",
+                                     "contracts", "paid", "received", "value", "net", "exit", "outcome"])
+    g = log.sort_values("date", kind="stable").groupby("id")
+    first, last, n = g.first(), g.last(), g.size()
+    kind = book.groupby("id")["kind"].first() if len(book) else pd.Series(dtype=object)
+    end = book.groupby("id")["date"].max() if len(book) else pd.Series(dtype="datetime64[ns]")
+    final = book[book["date"] == book["date"].max()].set_index("id")["value"] if len(book) else pd.Series(dtype=float)
+    out = pd.DataFrame({
+        "layer": first["layer"], "ticker": first["ticker"], "kind": kind.reindex(first.index).fillna("put"),
+        "opened": first["date"], "strike": first["strike"], "short": first["short"], "expiry": first["expiry"],
+        "contracts": first["contracts"], "paid": g["cash"].apply(lambda c: -c[c < 0].sum()),
+        "received": g["cash"].apply(lambda c: c[c > 0].sum()),
+        "exit": last["action"].where(n > 1, "")})
+    is_open = out["exit"] == ""
+    out["closed"] = last["date"].where(~is_open, end.reindex(out.index))
+    out["value"] = final.reindex(out.index).fillna(0.0).where(is_open, 0.0)
+    out["net"] = out["received"] + out["value"] - out["paid"]
+    exp_cash = last["cash"]
+    out["outcome"] = np.select(
+        [is_open, out["exit"] == "Expire"],
+        ["open", np.where(exp_cash > 0, "paid at expiry", np.where(exp_cash < 0, "cost at expiry", "expired worthless"))],
+        default=out["exit"].map(OUTCOMES).fillna("closed"))
+    return out.reset_index()
+
+
+def daily_pnl(log, book, daily):
+    """Hedge P&L per day and layer on daily's days: option cash flows that day plus the change in the layer's open
+    book value, and the SPY overlay (its trades' cash plus the change in its value) as layer "SPY overlay". The
+    columns sum to summary()["hedge P&L"] over the whole run."""
+    days = daily.index
+    cash = log.pivot_table(index="date", columns="layer", values="cash", aggfunc="sum") if len(log) else None
+    cash = pd.DataFrame(index=days) if cash is None else cash.reindex(days).fillna(0.0)
+    val = book.pivot_table(index="date", columns="layer", values="value", aggfunc="sum") if len(book) else None
+    val = pd.DataFrame(index=days) if val is None else val.reindex(days).fillna(0.0)  # no rows = nothing open
+    pnl = cash.add(val.diff().fillna(val), fill_value=0.0)
+    if "overlay_flow" in daily and (daily["overlay_flow"].abs().sum() or daily["overlay_value"].abs().sum()):
+        ov = daily["overlay_value"]
+        pnl["SPY overlay"] = daily["overlay_flow"] + ov.diff().fillna(ov)
+    pnl.columns.name = None
+    return pnl.fillna(0.0)
+
+
+def exposures(weights, nav, hist, book, daily, window=None):
+    """Market exposure every day as a share of total value: the stocks beta-adjusted (betas to SPY over `window`
+    days, known the day before), the options' dollar delta (a stock option's times its stock's beta; SPY and sector
+    ETFs count at beta 1), the SPY overlay, and their sum. -> DataFrame."""
+    r = hist.pct_change()
+    w = window or H["beta_window"]
+    beta = r.rolling(w).cov(r["SPY"]).div(r["SPY"].rolling(w).var(), axis=0).shift()
+    stocks = (weights * beta.reindex(index=weights.index, columns=weights.columns).fillna(1.0)).sum(axis=1)
+    if len(book):
+        b = beta.stack().rename("beta")
+        key = pd.MultiIndex.from_arrays([book["date"], book["ticker"]])
+        opt = (book["delta"] * b.reindex(key).fillna(1.0).to_numpy()).groupby(book["date"]).sum()
+    else:
+        opt = pd.Series(dtype=float)
+    out = pd.DataFrame({"Stocks (beta-adjusted)": stocks,
+                        "Options delta": opt.reindex(weights.index, fill_value=0.0) / nav,
+                        "SPY overlay": daily["overlay_value"].reindex(weights.index, fill_value=0.0) / nav
+                        if "overlay_value" in daily else 0.0})
+    return out.assign(Net=out.sum(axis=1))
+
+
 def main():
     import backtest  # backtest imports this module
     runs, table, extra = backtest.variants()
-    log, book, daily = extra["hedge_log"], extra["hedge_book"], extra["hedge_daily"]
+    log, daily = extra["hedge_log"], extra["hedge_daily"]
     full, trig = extra["full_variant"], extra["trigger_variant"]
     pd.set_option("display.width", 160)
     print(f"\nHedge log, {full}: {len(log)} trades")
@@ -351,7 +467,7 @@ def main():
     cols = ["CAGR", "Volatility", "Sharpe", "Max drawdown", "Calmar", "Beta", "Hedge cost / yr", "Hedge P&L / yr",
             "Final value"]
     print("\nHedged vs unhedged:")
-    main_opt = portfolio.P["optimiser"].replace("_", " ").capitalize()
+    main_opt = portfolio.main()
     print(table.loc[[main_opt, trig, full], cols].T.to_string(float_format=lambda x: f"{x:,.3f}"))
     print(f"\nComparison variants ({len(VARIANTS)} more runs of the full strategy, ~30 s each):")
     comp, _ = backtest.hedge_variants(extra)

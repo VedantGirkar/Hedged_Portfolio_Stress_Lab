@@ -65,7 +65,9 @@ def frontier(mu, cov, sectors=None, invest=1.0, rf=0.0, n=30):
     """Long-only frontier points (vol, ret), capped when `sectors` is given (stock + sector caps on the stock
     sleeve, scaled by invest), plus the min-variance and max-Sharpe weights."""
     def ef():
-        e = EfficientFrontier(mu, cov, weight_bounds=(0, min(1.0, P["max_weight"] / invest) if sectors is not None else 1))
+        # CLARABEL: the default OSQP returns "optimal_inaccurate" on ~1 in 400 frontier points (14 warnings over 108 dates)
+        e = EfficientFrontier(mu, cov, weight_bounds=(0, min(1.0, P["max_weight"] / invest) if sectors is not None else 1),
+                              solver="CLARABEL")
         if sectors is not None:
             sec = sectors.reindex(cov.index).fillna("Unknown")
             e.add_sector_constraints(sec.to_dict(), {}, {s: min(1.0, P["max_sector"] / invest) for s in sec.unique()})
@@ -228,7 +230,7 @@ def main():
     print(show.apply(lambda c: c.map("{:.2f}".format if c.name == "Sharpe" else "{:.1%}".format)).to_string())
     print(f"\nRandom portfolios: median Sharpe {rand['Sharpe'].median():.2f}, median CAGR {rand['CAGR'].median():.1%}, "
           f"median max DD {rand['Max drawdown'].median():.1%}")
-    m = portfolio.P["optimiser"].replace("_", " ").capitalize()
+    m = portfolio.main()
     print(f"Headline: {m} beats {pct.at[m, 'Sharpe beats']:.0%} of random portfolios on Sharpe and "
           f"{pct.at[m, 'Max DD beats']:.0%} on max drawdown.")
 
