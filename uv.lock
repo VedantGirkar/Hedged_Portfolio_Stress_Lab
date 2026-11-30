@@ -1222,13 +1222,18 @@ dependencies = [
     { name = "plotly" },
     { name = "pyarrow" },
     { name = "pyportfolioopt" },
-    { name = "pytest" },
     { name = "requests" },
+    { name = "scikit-learn" },
     { name = "scipy" },
-    { name = "scipy-stubs" },
     { name = "streamlit" },
     { name = "watchdog" },
     { name = "yfinance" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "scipy-stubs" },
 ]
 
 [package.metadata]
@@ -1239,13 +1244,18 @@ requires-dist = [
     { name = "plotly", specifier = ">=7.2.0" },
     { name = "pyarrow", specifier = ">=26.0.1" },
     { name = "pyportfolioopt", specifier = ">=1.6.0" },
-    { name = "pytest", specifier = ">=9.2.0" },
     { name = "requests", specifier = ">=2.34.2" },
+    { name = "scikit-learn", specifier = ">=1.9.1" },
     { name = "scipy", specifier = ">=1.18.1" },
-    { name = "scipy-stubs", specifier = "~=1.18.1" },
     { name = "streamlit", specifier = ">=1.67.0" },
     { name = "watchdog", specifier = ">=7.1.1" },
     { name = "yfinance", specifier = ">=1.8.0" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=9.2.0" },
+    { name = "scipy-stubs", specifier = "~=1.18.1" },
 ]
 
 [[package]]

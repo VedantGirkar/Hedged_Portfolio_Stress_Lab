@@ -368,18 +368,20 @@ def run_path(extra, base, sp, seed, spread=False):
     -> ({name: {nav, cash, trades, flog, hedge, start}}, spy path from T, inputs, info)."""
     inputs, frames, info = market(extra, base, sp, seed, spread)
     out, T = {}, base["T"]
-    options.use(frames, inputs["vix"], info["rate"])
-    try:
-        for name, state in base["state"].items():
-            hedged, cfg = strategy(name)
-            st = copy.deepcopy(state)
-            start = st["shares"].copy()
-            (nav, cash, trades), flog, h = backtest.full_run(inputs, cfg, hedged=hedged, state=st)
-            out[name] = {"nav": pd.concat([base["nav"][name].iloc[-1:], nav]),
-                         "cash": pd.concat([base["cash"][name].iloc[-1:], cash]),
-                         "trades": trades, "flog": flog, "hedge": h, "start": start}
-    finally:
-        options.use()
+    # options.SCENARIO is module-wide: hold the run lock so no other dashboard run prices on the stressed market
+    with backtest._SETTINGS_LOCK:
+        options.use(frames, inputs["vix"], info["rate"])
+        try:
+            for name, state in base["state"].items():
+                hedged, cfg = strategy(name)
+                st = copy.deepcopy(state)
+                start = st["shares"].copy()
+                (nav, cash, trades), flog, h = backtest.full_run(inputs, cfg, hedged=hedged, state=st)
+                out[name] = {"nav": pd.concat([base["nav"][name].iloc[-1:], nav]),
+                             "cash": pd.concat([base["cash"][name].iloc[-1:], cash]),
+                             "trades": trades, "flog": flog, "hedge": h, "start": start}
+        finally:
+            options.use()
     return out, inputs["hist"]["SPY"].loc[T:], inputs, info
 
 

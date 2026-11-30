@@ -159,8 +159,8 @@ def long_date(d):
 # ---------- cached data ----------
 
 @st.cache_data
-def frozen_universes(start):
-    """Reads the frozen CSVs only; building them is `uv run universe.py`."""
+def frozen_universes(start, files):
+    """Reads the frozen CSVs only; building them is `uv run universe.py`. files: FILES, so a rebuild shows."""
     out, names = {}, data.company_names()
     for p in sorted((universe.SELECTIONS / start).glob("universe_*.csv")):
         df = pd.read_csv(p)
@@ -192,8 +192,16 @@ def daily_prices(tickers, start, end):
 # Settings tab: dashboard overrides of config.toml, as ((portfolio items), (triggers items), (hedging items)). Part of
 # VERSION, so every cached result (performance, risk, frontiers, hedging comparisons, stress) is recomputed for them.
 SETTINGS = st.session_state.get("settings", ((), (), ()))
-VERSION = (tuple((data.ROOT / f).stat().st_mtime for f in ["backtest.py", "portfolio.py", "risk.py", "hedging.py",
-                                                             "options.py", "stress.py", "config.toml"]), SETTINGS)
+# shortcut: prices are not in it (thousands of files, and data.py only adds missing ones); restart after a re-download
+INPUTS = ["backtest.py", "portfolio.py", "risk.py", "hedging.py", "options.py", "stress.py", "universe.py", "data.py",
+          "config.toml", "data/option_fit.parquet", "data/membership.parquet", "data/sector_snapshots.parquet"]
+FILES = tuple((data.ROOT / f).stat().st_mtime if (data.ROOT / f).exists() else 0.0 for f in INPUTS) + (
+    max((p.stat().st_mtime for p in (universe.SELECTIONS / data.CFG["dates"]["start"]).glob("*")), default=0.0),)
+VERSION = (FILES, SETTINGS)
+if getattr(options, "files_seen", None) != FILES:  # new fit or inputs on disk: drop the pricer's process-wide caches
+    for f in (options.cached_frame, options._month_fit, options.returns, options.garch_params, options.garch):
+        f.cache_clear()
+    options.files_seen = FILES
 
 
 @st.cache_data(show_spinner="Running every strategy with these settings (about 75 s)...")
@@ -373,9 +381,9 @@ def to_widget(kind, v):
     return round(v * 100, 4) if kind == "pct" else float(v) if kind == "num" else v
 
 
-def from_widget(kind, v, like):
+def from_widget(kind, v):
     v = v / 100 if kind == "pct" else v
-    return int(v) if isinstance(like, int) and not isinstance(like, bool) else v
+    return int(v) if kind == "int" else v  # not by the config's type: vix = 30 would turn 27.5 into 27
 
 
 def load_settings(values):
@@ -429,7 +437,7 @@ with tab_set:
         new = {sec: {} for sec in CONFIG}
         for sec, key, _, kind, _ in SETTING_FIELDS:
             base_v = CONFIG[SECTION_OF[sec]][key]
-            v = from_widget(kind, st.session_state[f"set_{key}"], base_v)
+            v = from_widget(kind, st.session_state[f"set_{key}"])
             if v != base_v and not (isinstance(v, float) and abs(v - base_v) < 1e-9):
                 new[SECTION_OF[sec]][key] = v
         st.session_state["settings"] = tuple(tuple(sorted(new[sec].items())) for sec in CONFIG)
@@ -440,7 +448,7 @@ OPTS = list(portfolio.OPTIMISERS)
 # ---------- Universe tab ----------
 with tab_uni:
     start = data.CFG["dates"]["start"]
-    unis = frozen_universes(start)
+    unis = frozen_universes(start, FILES)
     if not unis:
         st.info("No universe has been built for this start date yet. Run `uv run universe.py`, then reload.")
         st.stop()
@@ -851,7 +859,7 @@ with tab_perf:
                 "test day. Test-year returns, after that cost: "
                 + ", ".join(f"{y} {pct(r)}" for y, r in p["test return"].items()) + ".</p>")
 
-        st.markdown(f"<h3>Sensitivity, whole period</h3>", unsafe_allow_html=True)
+        st.markdown("<h3>Sensitivity, whole period</h3>", unsafe_allow_html=True)
         c1, c2, c3 = st.columns(3)
         sx = c1.selectbox("Across", grid_cols, index=grid_cols.index("base_ratio"))
         sy = c2.selectbox("Down", grid_cols, index=grid_cols.index("base_moneyness"))

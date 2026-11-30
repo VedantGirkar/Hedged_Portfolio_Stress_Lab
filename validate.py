@@ -37,19 +37,14 @@ def label(c):
 
 
 def run_combo(extra, c, px=None):
-    """One combo through the full strategy (backtest.full_run). [triggers] keys are set on the shared dict for the
-    run and put back after. px: a shorter price frame (the causality check). -> nav Series."""
-    trig = {k: c[k] for k in c.index if k in backtest.TRIG}
+    """One combo through the full strategy (backtest.full_run): [hedging] keys as overrides, [triggers] keys in its
+    "triggers" entry. px: a shorter price frame (the causality check). -> nav Series."""
     cfg = {k: c[k] for k in c.index if k in hedging.H}
-    old = {k: backtest.TRIG[k] for k in trig}
+    cfg["triggers"] = {k: c[k] for k in c.index if k in backtest.TRIG}  # full_run lays these over extra["trig"]
     tg = backtest.monthly_targets(extra["path"], extra["hist"], extra["last_real"], backtest.sector_lookup(),
                                   [c["optimiser"]], int(c["cov_window"]))
     ex = extra | {"targets": tg} | ({"px": px} if px is not None else {})
-    try:
-        backtest.TRIG.update(trig)
-        (nav, _, _), _, _ = backtest.full_run(ex, cfg, opt=c["optimiser"])
-    finally:
-        backtest.TRIG.update(old)
+    (nav, _, _), _, _ = backtest.full_run(ex, cfg, opt=c["optimiser"])
     return nav
 
 

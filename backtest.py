@@ -275,9 +275,10 @@ def cap_keeper(sectors_at, invest, first_fill, daily_trim, exempt=None):
 
 
 def stock_signals(hist, T=None):
-    TRIG = T or globals()["TRIG"]  # T: the [triggers] values for this run
     """Stock trigger per name and day (PLAN.md §5): 3-day return <= stock_3d, or close below its dma-day average
-    while 20d vol > 252d vol. Fires on the first day of each spell. -> (fire DataFrame of bool, reason DataFrame)."""
+    while 20d vol > 252d vol. Fires on the first day of each spell. -> (fire DataFrame of bool, reason DataFrame).
+    T: the [triggers] values for this run."""
+    TRIG = T or globals()["TRIG"]
     drop = hist / hist.shift(3) - 1 <= TRIG["stock_3d"]
     r = np.log(hist).diff()
     weak = (hist < hist.rolling(TRIG["dma"]).mean()) & (r.rolling(20).std() > r.rolling(252).std())

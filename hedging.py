@@ -378,7 +378,7 @@ def budget_check(log):
 def main():
     import backtest  # backtest imports this module
     runs, table, extra = backtest.variants()
-    log, book, daily = extra["hedge_log"], extra["hedge_book"], extra["hedge_daily"]
+    log, daily = extra["hedge_log"], extra["hedge_daily"]
     full, trig = extra["full_variant"], extra["trigger_variant"]
     pd.set_option("display.width", 160)
     print(f"\nHedge log, {full}: {len(log)} trades")
