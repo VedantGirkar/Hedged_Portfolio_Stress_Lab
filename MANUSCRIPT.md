@@ -1889,4 +1889,3 @@ start with a `START=YYYY-MM-DD` prefix.
 | VaR | The loss that should be exceeded only (1 − α) of days |
 | VIX | The market's 30-day implied volatility of the S&P 500 |
 | Walk-forward | Choose settings on past years only, test on the next year, repeat |
-
