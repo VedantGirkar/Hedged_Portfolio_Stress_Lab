@@ -33,7 +33,7 @@ import portfolio
 
 H, COSTS = data.CFG["hedging"], data.CFG["costs"]
 TOPUP_TRIGGERS = ("3-day", "drawdown", "VIX", "20d vol", "SPY <")  # portfolio trigger onsets that buy a top-up spread
-LOG_COLS = ["date", "layer", "ticker", "action", "contracts", "strike", "short", "expiry", "price", "cash", "cost",
+LOG_COLS = ["date", "id", "layer", "ticker", "action", "contracts", "strike", "short", "expiry", "price", "cash", "cost",
             "budget_used"]
 SECTOR_ETF = {"Information Technology": "XLK", "Financials": "XLF", "Health Care": "XLV", "Energy": "XLE",
               "Consumer Discretionary": "XLY", "Consumer Staples": "XLP", "Industrials": "XLI", "Materials": "XLB",
@@ -157,7 +157,7 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
         return sum(a for t, lay, a in s["spent"] if t > d - pd.Timedelta(days=365) and layer in (None, lay))
 
     def note(d, p, action, n, price, cash, cost, total):
-        out["log"].append({"date": d, "layer": p["layer"], "ticker": p["ticker"], "action": action, "contracts": n,
+        out["log"].append({"date": d, "id": p["id"], "layer": p["layer"], "ticker": p["ticker"], "action": action, "contracts": n,
                            "strike": p["strikes"][0], "short": p["strikes"][1] if len(p["strikes"]) > 1 else np.nan,
                            "expiry": p["expiry"], "price": price, "cash": cash, "cost": cost,
                            "budget_used": spent(d) / total if total else np.nan})
@@ -373,6 +373,78 @@ def budget_check(log):
     """Budget is checked on purchase days: rolling 12-month spend after each buy vs the cap."""
     buys = log[log["action"].isin(["Buy", "Rebuy"])]
     return float(buys["budget_used"].max()) if len(buys) else 0.0
+
+
+OUTCOMES = {"Monetise": "monetised", "Roll": "rolled", "Close (roll date)": "rolled",
+            "Close (stock sold)": "closed: stock sold"}
+
+
+def positions(log, book):
+    """One row per position (log id): layer, ticker, kind, opened, closed (last book day while open), strike, short,
+    expiry, contracts, paid, received, value (still open: its last mark), net (received + value - paid), exit (last
+    action, "" while open) and outcome: rolled, monetised, paid at expiry, expired worthless, closed, or open."""
+    if log.empty:
+        return pd.DataFrame(columns=["id", "layer", "ticker", "kind", "opened", "closed", "strike", "short", "expiry",
+                                     "contracts", "paid", "received", "value", "net", "exit", "outcome"])
+    g = log.sort_values("date", kind="stable").groupby("id")
+    first, last, n = g.first(), g.last(), g.size()
+    kind = book.groupby("id")["kind"].first() if len(book) else pd.Series(dtype=object)
+    end = book.groupby("id")["date"].max() if len(book) else pd.Series(dtype="datetime64[ns]")
+    final = book[book["date"] == book["date"].max()].set_index("id")["value"] if len(book) else pd.Series(dtype=float)
+    out = pd.DataFrame({
+        "layer": first["layer"], "ticker": first["ticker"], "kind": kind.reindex(first.index).fillna("put"),
+        "opened": first["date"], "strike": first["strike"], "short": first["short"], "expiry": first["expiry"],
+        "contracts": first["contracts"], "paid": g["cash"].apply(lambda c: -c[c < 0].sum()),
+        "received": g["cash"].apply(lambda c: c[c > 0].sum()),
+        "exit": last["action"].where(n > 1, "")})
+    is_open = out["exit"] == ""
+    out["closed"] = last["date"].where(~is_open, end.reindex(out.index))
+    out["value"] = final.reindex(out.index).fillna(0.0).where(is_open, 0.0)
+    out["net"] = out["received"] + out["value"] - out["paid"]
+    exp_cash = last["cash"]
+    out["outcome"] = np.select(
+        [is_open, out["exit"] == "Expire"],
+        ["open", np.where(exp_cash > 0, "paid at expiry", np.where(exp_cash < 0, "cost at expiry", "expired worthless"))],
+        default=out["exit"].map(OUTCOMES).fillna("closed"))
+    return out.reset_index()
+
+
+def daily_pnl(log, book, daily):
+    """Hedge P&L per day and layer on daily's days: option cash flows that day plus the change in the layer's open
+    book value, and the SPY overlay (its trades' cash plus the change in its value) as layer "SPY overlay". The
+    columns sum to summary()["hedge P&L"] over the whole run."""
+    days = daily.index
+    cash = log.pivot_table(index="date", columns="layer", values="cash", aggfunc="sum") if len(log) else None
+    cash = pd.DataFrame(index=days) if cash is None else cash.reindex(days).fillna(0.0)
+    val = book.pivot_table(index="date", columns="layer", values="value", aggfunc="sum") if len(book) else None
+    val = pd.DataFrame(index=days) if val is None else val.reindex(days).fillna(0.0)  # no rows = nothing open
+    pnl = cash.add(val.diff().fillna(val), fill_value=0.0)
+    if "overlay_flow" in daily and (daily["overlay_flow"].abs().sum() or daily["overlay_value"].abs().sum()):
+        ov = daily["overlay_value"]
+        pnl["SPY overlay"] = daily["overlay_flow"] + ov.diff().fillna(ov)
+    pnl.columns.name = None
+    return pnl.fillna(0.0)
+
+
+def exposures(weights, nav, hist, book, daily, window=None):
+    """Market exposure every day as a share of total value: the stocks beta-adjusted (betas to SPY over `window`
+    days, known the day before), the options' dollar delta (a stock option's times its stock's beta; SPY and sector
+    ETFs count at beta 1), the SPY overlay, and their sum. -> DataFrame."""
+    r = hist.pct_change()
+    w = window or H["beta_window"]
+    beta = r.rolling(w).cov(r["SPY"]).div(r["SPY"].rolling(w).var(), axis=0).shift()
+    stocks = (weights * beta.reindex(index=weights.index, columns=weights.columns).fillna(1.0)).sum(axis=1)
+    if len(book):
+        b = beta.stack().rename("beta")
+        key = pd.MultiIndex.from_arrays([book["date"], book["ticker"]])
+        opt = (book["delta"] * b.reindex(key).fillna(1.0).to_numpy()).groupby(book["date"]).sum()
+    else:
+        opt = pd.Series(dtype=float)
+    out = pd.DataFrame({"Stocks (beta-adjusted)": stocks,
+                        "Options delta": opt.reindex(weights.index, fill_value=0.0) / nav,
+                        "SPY overlay": daily["overlay_value"].reindex(weights.index, fill_value=0.0) / nav
+                        if "overlay_value" in daily else 0.0})
+    return out.assign(Net=out.sum(axis=1))
 
 
 def main():

@@ -189,3 +189,23 @@ def test_portfolio_settings_restore_and_take_turns():
     a.start(); time.sleep(0.05); b.start(); a.join(); b.join()
     assert seen == [(0.10, 0.10), (0.05, 0.05)]
     assert portfolio.P["max_weight"] == before
+
+
+def test_drawdown_episodes_deepest_first_with_recovery():
+    days = pd.bdate_range("2024-01-01", periods=8)
+    nav = pd.Series([100.0, 110, 99, 121, 110, 115, 130, 120], index=days)
+    e = backtest.drawdown_episodes(nav, n=3)
+    assert list(e["peak"]) == [days[1], days[3], days[6]]
+    assert e["depth"].tolist() == pytest.approx([-0.10, 110 / 121 - 1, 120 / 130 - 1])
+    assert list(e["days down"]) == [1, 1, 1] and e["days to recover"].tolist()[:2] == [1, 2]
+    assert pd.isna(e.at[2, "recovered"]) and pd.isna(e.at[2, "days to recover"])  # not back at the peak yet
+
+
+def test_trigger_spans_replay_tight_caps_and_derisk():
+    days = pd.bdate_range("2024-01-01", periods=6)
+    ev = lambda i, trigger, action: {"fill": days[i], "level": "Portfolio", "trigger": trigger, "action": action}
+    flog = [ev(1, "VIX > 30", "tighten caps"), ev(2, "drawdown >= 10%", "emergency rebalance"),
+            ev(4, "calm again", "caps back"), ev(5, "re-entry", "buy back")]
+    s = backtest.trigger_spans(flog, days, 0.2)
+    assert list(s["tight"]) == [False, True, True, True, False, False]
+    assert s["derisked"].tolist() == pytest.approx([0, 0, 0.2, 0.2, 0.2, 0.1])

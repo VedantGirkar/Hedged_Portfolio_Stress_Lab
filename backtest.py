@@ -149,6 +149,56 @@ def drawdown(nav):
     return nav / nav.cummax() - 1
 
 
+def drawdown_episodes(nav, n=5):
+    """The n deepest falls below a previous peak: peak, trough, recovered (first day back at the peak, NaT if not
+    yet), depth, trading days from peak to trough and from trough to recovery (NaN if not yet)."""
+    dd = drawdown(nav)
+    under = dd < 0
+    rows = []
+    for _, g in dd[under].groupby((~under).cumsum()[under]):
+        i0, it, i1 = nav.index.get_loc(g.index[0]), nav.index.get_loc(g.idxmin()), nav.index.get_loc(g.index[-1]) + 1
+        rec = nav.index[i1] if i1 < len(nav) else pd.NaT
+        rows.append({"peak": nav.index[i0 - 1], "trough": g.idxmin(), "recovered": rec, "depth": g.min(),
+                     "days down": it - (i0 - 1), "days to recover": i1 - it if i1 < len(nav) else np.nan})
+    cols = ["peak", "trough", "recovered", "depth", "days down", "days to recover"]
+    return pd.DataFrame(rows, columns=cols).nsmallest(n, "depth").reset_index(drop=True)
+
+
+def trigger_spans(flog, days, derisk):
+    """Replay a trigger log (fill dates) on days -> DataFrame: tight (the tight caps were on: from a VIX or vol onset
+    to the next "calm again") and derisked (share of the stock sleeve held in cash: a drawdown fire sets it to derisk,
+    each re-entry takes off half of derisk)."""
+    tight, out, level = pd.Series(np.nan, index=days), pd.Series(np.nan, index=days), 0.0
+    for e in flog:
+        if e["level"] != "Portfolio" or e["fill"] not in days:
+            continue
+        if e["action"] == "tighten caps":
+            tight[e["fill"]] = 1.0
+        elif e["trigger"] == "calm again":
+            tight[e["fill"]] = 0.0
+        if e["trigger"].startswith("drawdown"):
+            level = derisk
+        elif e["trigger"] == "re-entry":
+            level = max(0.0, level - derisk / 2)
+        else:
+            continue
+        out[e["fill"]] = level
+    return pd.DataFrame({"tight": tight.ffill().fillna(0.0) > 0, "derisked": out.ffill().fillna(0.0)})
+
+
+def trade_reasons(trades, names, flog, monthly):
+    """Why each stock trade happened: a name change from the name log (names: records with date, ticker, reason), else
+    the portfolio trigger that filled that day (flog: trigger log records), the monthly rebalance (monthly: its fill
+    days), or a daily cap trim."""
+    nm = {(e["date"], e["ticker"]): e["reason"] for e in names}
+    trig = {}
+    for e in flog:
+        if e["level"] == "Portfolio":
+            trig.setdefault(e["fill"], f"{e['trigger']}: {e['action']}")
+    return [nm.get((d, x)) or trig.get(d) or ("monthly rebalance" if d in monthly else "cap trim")
+            for d, x in zip(trades["date"], trades["ticker"])]
+
+
 def monthly_returns(nav):
     """Month-end to month-end; the first month runs from the first day."""
     m = nav.resample("ME").last()

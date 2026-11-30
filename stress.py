@@ -413,18 +413,12 @@ def trade_log(res, inputs, info):
     else the portfolio trigger that filled that day, the monthly rebalance, or a daily cap trim."""
     t = res["trades"]
     t = t[t["notional"] >= 1.0]  # float dust left by a full sale, not a real trade
-    names = {(e["date"], e["ticker"]): e["reason"] for e in info["names"]}
-    trig = {}
-    for e in res["flog"]:
-        if e["level"] == "Portfolio":
-            trig.setdefault(e["fill"], f"{e['trigger']}: {e['action']}")
-    monthly = set(inputs["targets"][MAIN])
     k = info["traded"].reindex(t["ticker"]).fillna(1.0).to_numpy()
     return pd.DataFrame({
         "date": t["date"], "ticker": t["ticker"], "sector": info["sectors"].reindex(t["ticker"]).to_numpy(),
         "side": t["side"], "shares": t["shares"] / k, "price": t["price"] * k, "notional": t["notional"],
-        "reason": [names.get((d, x)) or trig.get(d) or ("monthly rebalance" if d in monthly else "cap trim")
-                   for d, x in zip(t["date"], t["ticker"])]}).reset_index(drop=True)
+        "reason": backtest.trade_reasons(t, info["names"], res["flog"], set(inputs["targets"][MAIN]))
+        }).reset_index(drop=True)
 
 
 def holdings(res, px, info):
