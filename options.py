@@ -81,8 +81,15 @@ def asof(s, d):
     return s.loc[:d].iloc[-1]
 
 
+@lru_cache(maxsize=None)
+def real_series(name):
+    """The real 3M rate or VIX close series, read from disk once per process (not on every option priced: that
+    was ~40 s of a 4-minute run)."""
+    return data.risk_free() if name == "rate" else data.load_prices("^VIX")["close"]
+
+
 def rate(d):
-    return asof(data.risk_free() if SCENARIO.get("rate") is None else SCENARIO["rate"], d) / 100
+    return asof(real_series("rate") if SCENARIO.get("rate") is None else SCENARIO["rate"], d) / 100
 
 
 # shortcut: one module-wide scenario at a time (stress.py), not safe for two Streamlit sessions stressing at once
@@ -100,7 +107,7 @@ def use(frames=None, vix_close=None, rate_pct=None):
 
 
 def vix(d):
-    return asof(SCENARIO["vix"] if SCENARIO else data.load_prices("^VIX")["close"], d) / 100
+    return asof(SCENARIO["vix"] if SCENARIO else real_series("vix"), d) / 100
 
 
 def frame(ticker):

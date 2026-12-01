@@ -16,3 +16,4 @@ data/stress/
 .claude/
 CLAUDE.md
 graphify-out/
+data/cache/

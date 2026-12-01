@@ -43,6 +43,10 @@ slippage_bps_stress = 10   # when VIX on the fill day is above stress_vix
 stress_vix = 30
 min_trade = 0.005          # skip weight changes smaller than this (full exits always trade)
 
+[cache]
+# cache.py: engine results (base runs, each hedged strategy) saved in data/cache, keyed by code + data + settings.
+max_gb = 2                 # least recently used results are deleted above this
+
 [portfolio]
 optimiser = "risk_parity"  # main variant; compared with equal_weight, inverse_vol, min_variance, hrp
 target_holdings = 20       # grows from the core 10

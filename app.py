@@ -9,6 +9,7 @@ from scipy.cluster.hierarchy import dendrogram, linkage
 from scipy.spatial.distance import squareform
 
 import backtest
+import cache
 import data
 import hedging
 import options
@@ -208,7 +209,7 @@ SANDBOX_LEGS = st.session_state.get("sandbox", ())  # Options Sandbox legs run a
 VERSION = (FILES, SETTINGS, SANDBOX_LEGS)
 if getattr(options, "files_seen", None) != FILES:  # new fit or inputs on disk: drop the pricer's process-wide caches
     for f in (options.cached_frame, options._month_fit, options.returns, options.garch_params, options.garch,
-              options.term_curve):
+              options.term_curve, options.real_series):
         f.cache_clear()
     options.files_seen = FILES
 
@@ -456,6 +457,12 @@ def reset_settings():
     st.session_state["settings"] = ((), (), ())
 
 
+def clear_saved():
+    """Delete the engine results saved on disk (cache.py) and this dashboard's in-memory caches."""
+    cache.clear()
+    st.cache_data.clear()
+
+
 with tab_set:
     st.markdown("<h2>Settings</h2><p class='lede'>Change the portfolio rules, triggers and hedges, then run. Every "
                 "strategy is recomputed with them, and every tab (Performance, Portfolio, Risk, Frontiers, Hedging and "
@@ -465,11 +472,16 @@ with tab_set:
     now = {sec: dict(CONFIG[sec]) | dict(over) for sec, over in zip(CONFIG, SETTINGS)}
     sensitive = defaults()
     sensitive["triggers"] |= hedging.VARIANTS["Sensitive triggers"]["triggers"]
-    a, b, c, _ = st.columns([1, 1.6, 1, 3])
+    a, b, c, d_, _ = st.columns([1, 1.6, 1, 1.8, 1.2])
     a.button("Defaults", on_click=load_settings, args=(defaults(),), help="Fill the form with config.toml")
     b.button("Sensitive triggers", on_click=load_settings, args=(sensitive,),
              help="3-day −3%, drawdown −7%, VIX 25, vol 1.5×, cooldown 3, SPY below its 200-day average")
     c.button("Reset", on_click=reset_settings, help="Back to the defaults and rerun")
+    used_, n_ = cache.size()
+    d_.button("Clear saved results", on_click=clear_saved, icon=":material/delete_sweep:",
+              help=f"Engine results are saved on disk so a restart doesn't rerun everything ({n_} saved, "
+                   f"{used_ / 1e6:,.0f} MB, at most {data.CFG['cache']['max_gb']} GB). They refresh by themselves "
+                   f"when the code, config, data or settings change; clear them only to force a full rerun.")
     with st.form("settings_form"):
         for title, sec, note in SECTIONS:
             st.markdown(f"<h3>{title}</h3>" + (f"<p class='note'>{note}</p>" if note else ""), unsafe_allow_html=True)

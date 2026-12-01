@@ -167,6 +167,12 @@ The 5% reserve holds more than a year of premium at the 3% cap; monthly top-ups 
 - After the fix: long-dated puts CAGR 15.07%, Sharpe 0.87, max DD −19.8%, hedge P&L −0.84%/yr (was 15.51 / 0.91 / −19.9 / −0.47 before the fix) vs fixed puts 13.81 / 0.77 / −20.2 / −1.61. Still not checked: 6-month skew (tenor_alpha is extrapolated beyond 75 days; DoltHub lists no SPY expiries past ~2 months), wider real bid-ask on long options, walk-forward.
 - Options Sandbox rebuilt: goal → template pills, one card per leg (segmented Buy/Sell and Put/Call, strike and size sliders with $ captions, expiry select), stocks toggle, shaded payoff with strike markers, plain-words Greeks, what-if table, glossary; "Use these legs" sets session key `sandbox`.
 
+### Disk cache for engine results (2026-12-01)
+- `cache.py`: `data/cache/<name>-<key>.pkl`, key = SHA-256 of engine code + config.toml contents, the engine's data files (option fit, membership, sectors, ticker map, rates, the start's selection files), size+time of every price file, numpy/pandas versions, and the run's settings. LRU prune above `[cache] max_gb` (2). `--no-cache` / `NO_CACHE=1` turn it off.
+- `backtest._variants` split: `_base` (prices, name path, baselines, optimisers, Risk parity + triggers) cached by start + portfolio + trigger settings; each hedged strategy via `cached_full_run` also by the hedging settings and its own cfg (so is `hedge_variants`). Stress and walk-forward still call `full_run` directly (uncached: saved states / own saved results).
+- `options.real_series`: VIX and the 3M rate read once per process instead of on every option priced.
+- Measured: cold `variants()` 252 s → 102 s (in-memory fix), then 0.7 s from the cache in a new process, identical navs, metrics and hedge logs; a hedge-setting change reruns only the 6 hedged strategies (89 s). Dashboard first load with a warm cache: 29 s (the rest is its in-memory frontier / random-portfolio caches, not on disk yet).
+
 ## 7. Option pricing (model-priced, no historical chains)
 
 - Black-Scholes, **European**, continuous dividend yield q (trailing 12m dividends / price), r = FRED `DGS3MO`, strikes in moneyness.
