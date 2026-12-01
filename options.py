@@ -145,14 +145,44 @@ def garch_params(ticker, month):
 
 
 @lru_cache(maxsize=None)
-def garch(ticker, d):
-    """Annualised GARCH(1,1) vol forecast on close d, averaged over the next `horizon` trading days: this month's
-    parameters run through the returns up to d (1 ms, vs 11 ms for a full fit, so puts can be marked daily).
-    shortcut: one horizon (~35 calendar days) for every expiry; upgrade if a tenor far from a month is used."""
+def garch(ticker, d, horizon=None):
+    """Annualised GARCH(1,1) vol forecast on close d, averaged over the next `horizon` trading days (default
+    [options] horizon, ~35 calendar days): this month's parameters run through the returns up to d (1 ms, vs 11 ms
+    for a full fit, so puts can be marked daily). Longer horizons mean-revert toward the long-run vol (term())."""
     r = returns(ticker).loc[:d].iloc[-OPT["garch_window"]:]
     res = arch_model(r, vol="GARCH", p=1, q=1, rescale=False).fix(garch_params(ticker, d.to_period("M")))
-    var = res.forecast(horizon=OPT["horizon"], reindex=False).variance.iloc[-1].mean()
+    var = res.forecast(horizon=horizon or OPT["horizon"], reindex=False).variance.iloc[-1].mean()
     return float(np.sqrt(var * 252) / 100)
+
+
+TERM_DAYS = np.array([30.0, 91.0, 182.0])  # calendar days behind VIX, VIX3M, VIX6M
+
+
+@lru_cache(maxsize=None)
+def term_curve():
+    """Daily VIX, VIX3M and VIX6M closes, days with all three (VIX6M starts 2008)."""
+    return pd.concat({t: data.load_prices(t)["close"] for t in ["^VIX", "^VIX3M", "^VIX6M"]}, axis=1).dropna()
+
+
+def curve_vol(vols, days):
+    """Vol at `days` from vols at TERM_DAYS: total variance (vol² × time) linear in time, vol flat outside."""
+    t = float(np.clip(days, TERM_DAYS[0], TERM_DAYS[-1]))
+    return float(np.sqrt(np.interp(t, TERM_DAYS, np.square(vols) * TERM_DAYS) / t))
+
+
+def term(ticker, d, days):
+    """ATM vol at `days` ÷ ATM vol at 35 days (the tenor the fit is anchored on). Real market term structure
+    (VIX / VIX3M / VIX6M on close d; stocks use the market's), so 6-month puts cost more than 1-month ones when
+    calm (VIX6M/VIX averaged 1.33 at VIX < 15, 2018–26) and less in panics (0.71 on 2020-03-13). Stress scenarios
+    and dates before VIX6M: GARCH mean reversion of `ticker` (tracks the real ratio less well: 6-month mean abs
+    error 0.17 vs 0.24 with no term structure; checked 2026-11-29)."""
+    if not SCENARIO:
+        c = term_curve()
+        if len(c) and d >= c.index[0]:
+            vols = c.loc[:d].iloc[-1].to_numpy() / 100
+            return curve_vol(vols, days) / curve_vol(vols, 35)
+    h = max(1, round(OPT["horizon"] * days / 35))
+    return garch(ticker, d, h) / garch(ticker, d)
 
 
 def bucket(ticker):
@@ -176,8 +206,9 @@ def atm_vol(ticker, d, fit=None):
 
 
 def scaled_x(moneyness, days):
-    """ln(K/S) scaled to a 35-day option: skew flattens as expiry gets longer. tenor_alpha = 0.3 was picked on SPY
-    40–75 DTE puts (0 left 49-day 85–92.5% puts 24% too dear, the textbook 0.5 made them 15% too cheap)."""
+    """ln(K/S) scaled to a 35-day option: skew flattens as expiry gets longer. tenor_alpha picked on SPY 40–75 DTE
+    puts: 0.3 without an ATM term structure; 0.5 (the textbook square root) once term() was added (2026-11-29:
+    0.3 then made 85–92.5% puts 21% too dear, 0.5 left +5%, and <85% puts +7.5% vs +24.5% before)."""
     return np.log(moneyness) * (35 / np.asarray(days, dtype=float)) ** OPT["tenor_alpha"]
 
 
@@ -210,7 +241,7 @@ def price(ticker, d, moneyness, days, kind="put", fit=None):
     fit = fit or month_fit(d)
     S, T = spot(ticker, d), days / 365
     b = fit[bucket(ticker)]
-    vol = smile(atm_vol(ticker, d, fit), moneyness, b["skew"], b["curv"], days)
+    vol = smile(atm_vol(ticker, d, fit) * term(ticker, d, days), moneyness, b["skew"], b["curv"], days)
     r, q = rate(d), div_yield(ticker, d)
     out = {"spot": S, "strike": moneyness * S, "vol": vol, "price": bs(S, moneyness * S, T, r, q, vol, kind)}
     return out | greeks(S, moneyness * S, T, r, q, vol, kind)
@@ -318,7 +349,8 @@ def observations(df):
         if len(g) < 3:
             continue
         ratio = np.clip(vix(d) / g_spy, OPT["vix_clip"][0], OPT["vix_clip"][1])
-        rows.append(g.assign(ticker=t, bucket=bucket(t), spot=S, base=g_i * ratio, vix_ratio=vix(d) / g_spy,
+        tr = term(t, d, int(g["dte"].iloc[0]))  # the pricer applies it too: the fit must see the same base
+        rows.append(g.assign(ticker=t, bucket=bucket(t), spot=S, base=g_i * ratio * tr, vix_ratio=vix(d) / g_spy,
                              r=r, q=q))
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 

@@ -14,6 +14,7 @@ import hedging
 import options
 import portfolio
 import risk
+import sandbox
 import stress
 import universe
 import validate
@@ -203,9 +204,11 @@ INPUTS = ["backtest.py", "portfolio.py", "risk.py", "hedging.py", "options.py", 
           "config.toml", "data/option_fit.parquet", "data/membership.parquet", "data/sector_snapshots.parquet"]
 FILES = tuple((data.ROOT / f).stat().st_mtime if (data.ROOT / f).exists() else 0.0 for f in INPUTS) + (
     max((p.stat().st_mtime for p in (universe.SELECTIONS / data.CFG["dates"]["start"]).glob("*")), default=0.0),)
-VERSION = (FILES, SETTINGS)
+SANDBOX_LEGS = st.session_state.get("sandbox", ())  # Options Sandbox legs run as "Hedged: sandbox"; () = off
+VERSION = (FILES, SETTINGS, SANDBOX_LEGS)
 if getattr(options, "files_seen", None) != FILES:  # new fit or inputs on disk: drop the pricer's process-wide caches
-    for f in (options.cached_frame, options._month_fit, options.returns, options.garch_params, options.garch):
+    for f in (options.cached_frame, options._month_fit, options.returns, options.garch_params, options.garch,
+              options.term_curve):
         f.cache_clear()
     options.files_seen = FILES
 
@@ -215,6 +218,8 @@ def backtest_runs(start, version):
     """`version` (file times of the engine and config, and the Settings tab's overrides) makes the cache recompute
     after any of them changes."""
     port, trig, hedge = (dict(x) for x in version[1])
+    if len(version) > 2 and version[2]:
+        hedge["sandbox_legs"] = version[2]
     runs, table, extra = backtest.variants(start, trig=trig, hedge=hedge, port=port)
     navs = pd.DataFrame({k: nav for k, (nav, _, _) in runs.items()})
     trades = {k: t for k, (_, _, t) in runs.items()}
@@ -352,15 +357,16 @@ if any(SETTINGS):
     banner.info("Custom settings are on: " + ", ".join(f"{k} = {v}" for part in SETTINGS for k, v in part) +
             ". Every strategy and tab uses them, except the saved stress presets and the walk-forward. Change or reset them on the "
             "Settings tab.", icon=":material/tune:")
-tab_set, tab_uni, tab_port, tab_perf, tab_risk, tab_front, tab_hedge, tab_stress, tab_data = st.tabs(
-    ["Settings", "Universe", "Portfolio", "Performance", "Risk", "Frontiers", "Hedging", "Stress", "Market data"])
+tab_set, tab_uni, tab_port, tab_perf, tab_risk, tab_front, tab_hedge, tab_sand, tab_stress, tab_data = st.tabs(
+    ["Settings", "Universe", "Portfolio", "Performance", "Risk", "Frontiers", "Hedging", "Options Sandbox", "Stress",
+     "Market data"])
 START = data.CFG["dates"]["start"]
 with backtest.portfolio_settings(dict(SETTINGS[0])):
     MAIN = portfolio.main()  # the main optimiser, as set on the Settings tab
 
 
 # Lines drawn at first on the multi-line charts; the rest start hidden and show when clicked in the legend
-MAIN_LINES = {"Full strategy", "Full + delta hedging", "Full + gamma scalping", "SPY buy & hold"}
+MAIN_LINES = set(backtest.ALL_STRATEGIES) | {"SPY buy & hold"}
 
 
 def shown(name, main=MAIN_LINES):
@@ -368,7 +374,7 @@ def shown(name, main=MAIN_LINES):
 
 
 def strategies(extra):
-    """Every strategy with daily weights, the Full strategy first: the hedged ones, the triggered one, the optimisers."""
+    """Every strategy with daily weights, the fixed-puts strategy first: the hedged ones, the triggered one, the optimisers."""
     return [*extra["full_strategies"], extra["trigger_variant"], *OPTS]
 
 
@@ -407,16 +413,23 @@ SETTING_FIELDS = [
      "SPY shares keep stocks + puts + shares at this; 1.0 = only offset the puts"),
     ("delta", "delta_band", "Re-hedge band (% of stock value)", "pct", "Trade only when this far off target"),
     ("gamma", "gamma_band", "Re-hedge band (% of stock value)", "pct", "Trade only when the puts' delta drifted this far"),
+    ("regime", "regime_dma", "Trend: SPY vs its N-day average", "int", "Above = up, below = down"),
+    ("regime", "regime_band", "Sideways band around the average (%)", "pct", "Within ± this = sideways (collar)"),
+    ("regime", "regime_vix", "Up market is 'fearful' when VIX is above", "num",
+     "Up + fearful = collar; up + calm = a 90/80 put spread on half the exposure"),
 ]
 SECTIONS = [("Portfolio", "portfolio", "Every strategy: the optimisers, triggers and hedged ones. Which names are "
              "held each month is fixed by the saved yearly universes (target holdings, swaps and adds can't change "
              "here)."),
-            ("Triggers", "triggers", "Risk parity + triggers and the three hedged strategies."),
-            ("Hedge", "hedging", "The three hedged strategies."),
-            ("Full + delta hedging", "delta", None), ("Full + gamma scalping", "gamma", None)]
+            ("Triggers", "triggers", "Risk parity + triggers and the hedged strategies."),
+            ("Hedge", "hedging", "The hedged strategies. Regime puts reshape the base put each month (below)."),
+            ("Hedged: fixed puts + delta hedge", "delta", None), ("Hedged: fixed puts + gamma scalp", "gamma", None),
+            ("Hedged: regime puts", "regime", "Each monthly roll reads the market: down = the plain base put, "
+             "sideways or up with high VIX = base put + a 105% call sold to pay for it (collar), up and calm = a cheap "
+             "90/80 put spread on half the exposure.")]
 CONFIG = {"portfolio": portfolio.P, "triggers": backtest.TRIG, "hedging": hedging.H}
 SECTION_OF = {"portfolio": "portfolio", "triggers": "triggers", "hedging": "hedging", "delta": "hedging",
-              "gamma": "hedging"}  # form section -> config section
+              "gamma": "hedging", "regime": "hedging"}  # form section -> config section
 
 
 def to_widget(kind, v):
@@ -740,15 +753,18 @@ with tab_perf:
              "Core 10 monthly rebalance": (T["standby"], "solid", 1.6)}
     LINES |= {k: (T["standby"], "solid" if k == MAIN else "dash", 1.6 if k == MAIN else 1.0) for k in OPTS}
     TRIG_V, FULL = extra["trigger_variant"], extra["full_variant"]
-    tl = extra["full_triggers"]  # the Full strategy's own trigger log (it reads its own value)
+    tl = extra["full_triggers"]  # the fixed-puts strategy's own trigger log (it reads its own value)
     LINES[TRIG_V] = (T["up"], "solid", 1.8)
-    LINES |= {"Full + delta hedging": (T["ink"], "solid", 1.6), "Full + gamma scalping": (T["ink"], "dash", 1.6)}
+    LINES |= {"Hedged: fixed puts + delta hedge": (T["ink"], "solid", 1.6), "Hedged: fixed puts + gamma scalp": (T["ink"], "dash", 1.6),
+              "Hedged: regime puts": (T["core"], "dash", 2.2), "Hedged: long-dated puts": (T["down"], "solid", 1.6),
+              "Hedged: diagonal puts": (T["down"], "dash", 1.6), backtest.SANDBOX: (T["up"], "dot", 2.4)}
     LINES[FULL] = (T["core"], "solid", 2.8)  # the strategy this dashboard is about: drawn last, on top
+    LINES = {k: v for k, v in LINES.items() if k in navs}  # the sandbox line only once its legs are saved
     cap, reserve = backtest.CAP["total"], backtest.CAP["reserve"]
     fv = table["Final value"] / 1e6
     st.markdown(
         f"<p class='story'>${cap / 1e6:.0f}M invested on <b>{long_date(navs.index[0])}</b> was worth "
-        f"<b class='core'>${fv[FULL]:.2f}M</b> with the {FULL.lower()} by "
+        f"<b class='core'>${fv[FULL]:.2f}M</b> with the “{FULL}” strategy by "
         f"<b>{long_date(navs.index[-1])}</b> (max drawdown {pct(table.at[FULL, 'Max drawdown'])}), against "
         f"<b>${fv['SPY buy & hold']:.2f}M</b> in SPY (max drawdown {pct(table.at['SPY buy & hold', 'Max drawdown'])}) "
         f"and <b>${fv[MAIN]:.2f}M</b> with plain {MAIN.lower()} weights and no triggers or hedges.</p>"
@@ -783,7 +799,7 @@ with tab_perf:
                                      hovertemplate="%{x|%d %b %Y}  %{customdata[0]}<extra>" + ev["trigger"].iloc[0] + "</extra>"))
     fig.update_yaxes(tickprefix="$", type="log" if log else "linear")
     show(fig, 540)
-    st.html(f"<p class='note'>Markers sit on the {FULL.lower()} line on the day each action filled (decided at the "
+    st.html(f"<p class='note'>Markers sit on the “{FULL}” line on the day each action filled (decided at the "
             f"previous close); each onset also buys a SPY put spread. Every event is in the trigger log below. The other "
             f"triggered strategies read their own value, so their dates differ a little. The earnings trigger needs an "
             f"earnings-date source.</p>")
@@ -800,7 +816,7 @@ with tab_perf:
     TT = backtest.TRIG | extra["trig"]
     spans_ = backtest.trigger_spans(tl.to_dict("records"), navs.index, TT["derisk"])
     vix_hi = extra["vix"].shift().reindex(navs.index) > TT["vix"]  # the caps on a fill day read the decision day's VIX
-    st.markdown(f"<h2>When the {FULL.lower()} was defensive</h2><p class='lede'>Each lane is one kind of defence, on the "
+    st.markdown(f"<h2>When the “{FULL}” was defensive</h2><p class='lede'>Each lane is one kind of defence, on the "
                 "days it was in force (fill dates). Tight caps run from a VIX or volatility trigger until both are calm "
                 "again; the cash lane's height is the share of the stocks moved to cash after a drawdown, bought back in "
                 "two halves.</p>", unsafe_allow_html=True)
@@ -843,7 +859,7 @@ with tab_perf:
 
     # drawdown anatomy
     st.markdown(f"<h2>The worst drawdowns, taken apart</h2><p class='lede'>The five deepest falls of the "
-                f"{FULL.lower()}: how long it took to hit bottom and how long to climb back to the old peak, with SPY over "
+                f"“{FULL}”: how long it took to hit bottom and how long to climb back to the old peak, with SPY over "
                 "the same days.</p>", unsafe_allow_html=True)
     eps = backtest.drawdown_episodes(navs[FULL])
     spy_nav = navs["SPY buy & hold"]
@@ -942,13 +958,13 @@ with tab_perf:
     st.html("<p class='note'>Share of stock value traded: " + ", ".join(f"{k.lower()} {pct(v, False)}" for k, v in
             share.sort_values(ascending=False).items()) + f". Costs in all: ${costs.values.sum():,.0f}.</p>")
 
-    with st.expander(f"Trigger log, {FULL.lower()} ({len(port_ev)} portfolio, {len(tl) - len(port_ev)} stock events)"):
+    with st.expander(f"Trigger log, “{FULL}” ({len(port_ev)} portfolio, {len(tl) - len(port_ev)} stock events)"):
         st.dataframe(tl.assign(decision=tl["decision"].dt.date, fill=tl["fill"].dt.date), hide_index=True,
                      width="stretch", column_config={"decision": "Decided", "fill": "Filled", "level": "Level",
                                                      "trigger": "Trigger", "ticker": "Ticker", "action": "Action"})
 
     t = trades[pick]
-    with st.expander(f"Trades, {pick.lower()} ({len(t)})"):
+    with st.expander(f"Trades, {pick} ({len(t)})"):
         num = st.column_config.NumberColumn
         st.dataframe(t.assign(date=t["date"].dt.date, **{"return": t["return"] * 100}), hide_index=True,
                      width="stretch", column_config={
@@ -1092,7 +1108,7 @@ with tab_port:
     st.dataframe(log.assign(date=log["date"].dt.date).iloc[::-1], hide_index=True, width="stretch", height=320,
                  column_config={"date": "Fill date", "ticker": "Ticker", "action": "Action", "reason": "Why"})
     t = trades[v]
-    with st.expander(f"All trades, {v.lower()} ({len(t)})"):
+    with st.expander(f"All trades, {v} ({len(t)})"):
         st.dataframe(t.assign(date=t["date"].dt.date), hide_index=True, width="stretch")
         st.html("<p class='note'>Trades between rebalance dates are cap trims: a stock or sector that drifted above "
                 "its cap is sold back to it and the money waits in cash until the next rebalance.</p>")
@@ -1233,7 +1249,7 @@ with tab_front:
                        marker=dict(color=T["ink"], size=10, symbol="circle-open", line=dict(width=2))),
             go.Scatter(x=[sh_vol], y=[sh_ret], mode="markers", name="Max Sharpe",
                        marker=dict(color=T["ink"], size=10, symbol="diamond-open", line=dict(width=2))),
-            go.Scatter(x=[act[0]], y=[act[1]], mode="markers", name=f"Actual ({v.lower()})",
+            go.Scatter(x=[act[0]], y=[act[1]], mode="markers", name=f"Actual ({v})",
                        marker=dict(color=T["core"], size=16, symbol="star")),
         ]
 
@@ -1283,7 +1299,7 @@ with tab_front:
         rand, strat, pctl = random_portfolios(START, VERSION)
     real = table.loc[extra["full_strategies"]]  # the engine runs, with costs, triggers and hedges
     FULL = extra["full_variant"]
-    st.markdown(f"<p class='story'>The <b class='core'>{FULL.lower()}</b> beats "
+    st.markdown(f"<p class='story'>The <b class='core'>“{FULL}”</b> beats "
                 f"<b>{(rand['Sharpe'] < real.at[FULL, 'Sharpe']).mean():.0%}</b> of {len(rand):,} random portfolios on "
                 f"Sharpe and <b>{(rand['Max drawdown'] < real.at[FULL, 'Max drawdown']).mean():.0%}</b> on maximum "
                 f"drawdown, with its real costs against randoms that trade for free.</p>", unsafe_allow_html=True)
@@ -1329,15 +1345,19 @@ with tab_front:
 # ---------- Hedging tab ----------
 with tab_hedge:
     HS = st.segmented_control("Strategy", extra["full_strategies"], default=FULL, key="hedge_s") or FULL
-    HG = hedging.H | extra["hedge_cfg"] | backtest.FULL_STRATEGIES[HS]
+    HG = hedging.H | extra["hedge_cfg"] | backtest.ALL_STRATEGIES[HS]
     hlog, hbook, hdaily = extra["hedge_runs"][HS]
     hs = hedging.summary(hlog, hdaily, navs[HS])
     ov = {"delta": f" Its SPY overlay (delta hedging to {HG['delta_target']:g}× exposure, {HG['delta_band']:.0%} band) "
                    f"made <b>${hs['overlay P&L'] / 1e3:,.0f}k</b> of that.",
           "gamma": f" Its SPY overlay (gamma scalping, {HG['gamma_band']:.0%} band) made "
                    f"<b>${hs['overlay P&L'] / 1e3:,.0f}k</b> of that."}.get(HG["overlay"], "")
+    if HG["regime"] and "regime" in hdaily:  # share of days spent in each regime's base layer
+        rs = hdaily["regime"].dropna().value_counts(normalize=True)
+        ov += " Its base put followed the market regime: " + ", ".join(
+            f"{k} {v:.0%}" for k, v in rs.reindex(list(hedging.REGIMES)).dropna().items()) + " of days."
     st.markdown(
-        f"<h2>Hedge book</h2><p class='story'>Over the backtest the {HS.lower()}'s puts cost "
+        f"<h2>Hedge book</h2><p class='story'>Over the backtest the “{HS}” strategy's puts cost "
         f"<b>${hs['premium paid'] / 1e3:,.0f}k</b> and paid back <b>${hs['received'] / 1e3:,.0f}k</b>: "
         f"a net hedge P&L of <b class='core'>{pct(hs['P&L / yr of avg value'])}</b> a year of average value, after "
         f"${hs['costs'] / 1e3:,.0f}k of bid-ask and commissions on buys and sells.{ov} "
@@ -1362,7 +1382,7 @@ with tab_hedge:
     hv = hedge_views(START, VERSION, HS)
 
     # 1. hedged minus unhedged, rolling
-    st.markdown(f"<h2>Hedged minus unhedged, over time</h2><p class='lede'>The {HS.lower()} against {TRIG_V.lower()}: "
+    st.markdown(f"<h2>Hedged minus unhedged, over time</h2><p class='lede'>The “{HS}” against {TRIG_V.lower()}: "
                 "the same portfolio and triggers without the options. Above zero the hedges are earning their keep: a "
                 "better trailing year (top), or a shallower drawdown (bottom).</p>", unsafe_allow_html=True)
     gap_r = navs[HS].pct_change(252) - navs[TRIG_V].pct_change(252)
@@ -1834,8 +1854,11 @@ with tab_hedge:
                 + " Prices are European and model-based: real American puts cost a little more.</p>")
 
 # ---------- Stress tab ----------
-STRESS_LINES = {"Full strategy": (T["core"], "solid", 2.4), "Full + delta hedging": (T["ink"], "solid", 1.8),
-                "Full + gamma scalping": (T["ink"], "dash", 1.8), "SPY": (T["muted"], "dot", 1.2)}
+STRESS_LINES = {"Hedged: fixed puts": (T["core"], "solid", 2.4), "Hedged: fixed puts + delta hedge": (T["ink"], "solid", 1.8),
+                "Hedged: fixed puts + gamma scalp": (T["ink"], "dash", 1.8), "Hedged: regime puts": (T["core"], "dash", 2.0),
+                "Hedged: long-dated puts": (T["down"], "solid", 1.6), "Hedged: diagonal puts": (T["down"], "dash", 1.6),
+                backtest.SANDBOX: (T["up"], "dot", 2.2),
+                "SPY": (T["muted"], "dot", 1.2)}
 
 
 def stress_chart(nv, n, fans=None):
@@ -2157,7 +2180,7 @@ def stress_detail(res, fans, key):
 with tab_stress:
     navs, table, trades, extra = backtest_runs(START, VERSION)
     st.markdown(
-        "<h2>Stress tests</h2><p class='lede'>Each scenario starts on an injection day with the Full strategy's real "
+        "<h2>Stress tests</h2><p class='lede'>Each scenario starts on an injection day with the fixed-puts strategy's real "
         "holdings, triggers and puts, and runs through the same engine: monthly swaps and adds, risk parity, triggers "
         "and the hedge book all keep working on the shocked market. Scenarios move SPY, the 11 sector ETFs, "
         "semiconductors, the 10-year Treasury yield and the US dollar; every universe name follows its betas to them "
@@ -2171,12 +2194,12 @@ with tab_stress:
         st.info("No saved preset results for this start date yet. Run `uv run stress.py` (a few minutes; prefix "
                 "`START=<date>` for another start date), then reload.")
     else:
-        summ = pd.read_parquet(stress.OUT / "summary.parquet")
+        load = lambda f: pd.read_parquet(f).rename(columns=stress.RENAMED).replace(stress.RENAMED)
+        summ = load(stress.OUT / "summary.parquet")
         day = pd.Timestamp(summ["T"].iloc[0])
-        files = {k: pd.read_parquet(stress.OUT / f"{k}.parquet") for k in
-                 ["paths", "events", "trades", "holdings", "moves"]}
+        files = {k: load(stress.OUT / f"{k}.parquet") for k in ["paths", "events", "trades", "holdings", "moves"]}
         fan_path = stress.OUT / "fan.parquet"
-        fans_all = pd.read_parquet(fan_path) if fan_path.exists() else None
+        fans_all = load(fan_path) if fan_path.exists() else None
         st.markdown(f"<h3>Presets, injected on {long_date(day)}</h3>", unsafe_allow_html=True)
         if any(SETTINGS):
             st.html("<p class='note'>These saved results use the config.toml settings, not your custom ones. To see a "
@@ -2270,7 +2293,7 @@ with tab_stress:
 with tab_set:
     if any(SETTINGS):
         navs, table, trades, extra = backtest_runs(START, VERSION)
-        base = backtest_runs(START, (VERSION[0], ((), (), ())))[1]
+        base = backtest_runs(START, (VERSION[0], ((), (), ()), VERSION[2]))[1]
         st.markdown("<h3>Your settings vs Defaults</h3>", unsafe_allow_html=True)
         cols_ = ["CAGR", "Volatility", "Sharpe", "Max drawdown", "Calmar", "Hedge cost / yr", "Hedge P&L / yr"]
         rows = []
@@ -2282,6 +2305,172 @@ with tab_set:
                 f"<td class='num'>{float(r[c_]):.2f}</td>" if c_ in ("Sharpe", "Calmar")
                 else f"<td class='num'>{pct(float(r[c_]))}</td>" for c_ in cols_) + "</tr>"
             for k, lab, r in rows) + "</table>")
+
+# ---------- Options Sandbox tab ----------
+with tab_sand:
+    st.markdown("<h2>Options Sandbox</h2><p class='lede'>Pick what you want to do, start from a ready-made strategy, "
+                "then change any leg. Everything is priced with the same model the backtest uses. When you like it, "
+                "run it as a strategy and compare it with the others on every tab.</p>", unsafe_allow_html=True)
+    goal = st.pills("What do you want to do?", list(sandbox.GOALS), default=next(iter(sandbox.GOALS)),
+                    key="sx_goal") or next(iter(sandbox.GOALS))
+    tpl = st.pills("Start from", sandbox.GOALS[goal], default=sandbox.GOALS[goal][0],
+                   key=f"sx_tpl_{goal}") or sandbox.GOALS[goal][0]
+    st.html(f"<p class='note'><b>{tpl}:</b> {sandbox.TEMPLATES[tpl][2]}</p>")
+    if st.session_state.get("sx_loaded") != tpl:  # a new template: fresh legs with new widget ids
+        nxt_ = st.session_state.get("sx_next", 0)
+        st.session_state["sx_legs"] = [dict(zip(sandbox.COLS, l), id=nxt_ + i)
+                                       for i, l in enumerate(sandbox.TEMPLATES[tpl][0])]
+        st.session_state["sx_next"] = nxt_ + len(sandbox.TEMPLATES[tpl][0])
+        st.session_state["sx_loaded"] = tpl
+    a, b, c = st.columns([1, 1, 1.4], vertical_alignment="bottom")
+    und = a.selectbox("Underlying", ["SPY", *sorted(t for t in extra["px"].columns if t != "SPY")], key="sx_und",
+                      help="What the options are on. The sandbox strategy always uses SPY.")
+    last_ = navs.index[-1].date()
+    day_ = b.date_input("Priced on", value=last_, key="sx_day", max_value=last_,
+                        min_value=max(navs.index[0].date(), pd.Timestamp(options.OPT["chains_start"]).date()))
+    with_port = c.toggle("Include the portfolio's stocks", value=sandbox.TEMPLATES[tpl][1], key=f"sx_port_{tpl}",
+                         help="Adds the stock portfolio (moving one for one with the underlying) to the picture, so "
+                              "you see the insurance and what it protects together")
+    d_sb = options.frame(und).index.asof(pd.Timestamp(day_))  # last trading day on or before the date picked
+    S0 = options.spot(und, d_sb)
+    P_ = backtest.CAP["total"] * (1 - backtest.CAP["reserve"])  # the stock portfolio that size % refers to
+
+    st.markdown("<h3>Legs</h3>", unsafe_allow_html=True)
+    for leg in list(st.session_state["sx_legs"]):
+        k = f"sx_{leg['id']}_"
+        with st.container(border=True):
+            c1, c2, c3, c4, c5, c6 = st.columns([1.1, 1.1, 2.4, 1, 2, 0.5], vertical_alignment="bottom")
+            side = c1.segmented_control("Side", ["Buy", "Sell"], default="Buy" if leg["side"] > 0 else "Sell",
+                                        key=k + "side", help="Buy: you pay and are protected. Sell: you are paid "
+                                                             "and take on the risk.")
+            leg["side"] = (1 if side == "Buy" else -1) if side else leg["side"]
+            kind = c2.segmented_control("Type", ["Put", "Call"], default=leg["kind"].title(), key=k + "kind",
+                                        help="Put: pays when the price falls. Call: pays when it rises.")
+            leg["kind"] = kind.lower() if kind else leg["kind"]
+            leg["strike"] = c3.slider("Strike", 50, 150, int(leg["strike"]), 1, format="%d%%", key=k + "strike",
+                                      help="Where the option starts to pay, as % of today's price")
+            off = leg["strike"] - 100
+            c3.caption(f"${S0 * leg['strike'] / 100:,.2f} · " + ("today's price" if off == 0 else
+                       f"{abs(off)}% {'below' if off < 0 else 'above'} today"))
+            leg["months"] = c4.selectbox("Expiry", [1, 2, 3, 6, 12], index=[1, 2, 3, 6, 12].index(int(leg["months"])),
+                                         format_func=lambda m: f"{m} month{'s' if m > 1 else ''}", key=k + "months",
+                                         help="Longer options cost more upfront but lose less value per day")
+            leg["size"] = c5.slider("Size", 5, 200, int(leg["size"]), 5, format="%d%%", key=k + "size",
+                                    help="Share of the stock portfolio's value this leg covers (100% = all of it)")
+            c5.caption(f"${leg['size'] / 100 * P_:,.0f} of {und}")
+            if c6.button("", icon=":material/delete:", key=k + "del", help="Remove this leg"):
+                st.session_state["sx_legs"].remove(leg)
+                st.rerun()
+    if st.button("Add a leg", icon=":material/add:", key="sx_add"):
+        st.session_state["sx_legs"].append(dict(side=1, kind="put", strike=90, months=1, size=100,
+                                                id=st.session_state["sx_next"]))
+        st.session_state["sx_next"] += 1
+        st.rerun()
+
+    legs = pd.DataFrame(st.session_state["sx_legs"], columns=sandbox.COLS)
+    if legs.empty:
+        st.info("Add at least one leg.")
+    else:
+        priced, S0 = sandbox.price_legs(und, d_sb, legs, P_)
+        rr, qq = options.rate(d_sb), options.div_yield(und, d_sb)
+        stocks = P_ if with_port else 0.0
+        if (priced["contracts"] == 0).any():
+            st.warning("A leg is too small for one contract (100 shares) and counts as nothing. Raise its size.")
+        wide = np.linspace(0.001, 3.0, 3001) * S0  # summary: far enough to see what keeps growing
+        summ_ = sandbox.summarise(priced, wide, sandbox.curves(priced, S0, rr, qq, wide, stocks)[0])
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("You pay today" if summ_["cost"] > 0 else "You receive today", f"${abs(summ_['cost']):,.0f}",
+                  help="Premium paid minus premium received, at model mid prices")
+        m2.metric("Worst case", "No cap" if summ_["max loss"] is None else f"−${-summ_['max loss']:,.0f}",
+                  help="The biggest loss by the first expiry, stocks included if shown")
+        m3.metric("Best case", "No cap" if summ_["max gain"] is None else f"+${summ_['max gain']:,.0f}",
+                  help="The biggest gain by the first expiry, stocks included if shown")
+        yearly = (priced["cost"] * 12 / priced["months"]).sum()  # each leg bought again when it ends
+        m4.metric("Yearly premium if repeated", f"{yearly / backtest.CAP['total']:+.1%}",
+                  help=f"Each leg's premium × how often it would be bought in a year, as % of "
+                       f"${backtest.CAP['total'] / 1e6:.0f}M (negative = income). The hedge budget is "
+                       f"{hedging.H['budget']:.0%}. A rough guide: it ignores what the options pay back, and the "
+                       f"strategy sells long legs early (with ~3 months left), which gets part of it back.")
+        st.markdown(f"<p class='story'>{und} at <b>${S0:,.2f}</b> on {long_date(d_sb)}. "
+                    f"{sandbox.describe(summ_, S0)}</p>", unsafe_allow_html=True)
+
+        grid = np.linspace(0.6, 1.4, 321) * S0
+        at_exp, now_ = sandbox.curves(priced, S0, rr, qq, grid, stocks)
+        first_m = int(priced["months"].min())
+        fig = go.Figure([
+            go.Scatter(x=grid, y=np.where(at_exp > 0, at_exp, 0), fill="tozeroy", fillcolor=T["up"] + "33",
+                       line=dict(width=0), hoverinfo="skip", showlegend=False),
+            go.Scatter(x=grid, y=np.where(at_exp < 0, at_exp, 0), fill="tozeroy", fillcolor=T["down"] + "33",
+                       line=dict(width=0), hoverinfo="skip", showlegend=False),
+            go.Scatter(x=grid, y=now_, name="If the price moved today", line=dict(color=T["standby"], width=1.6, dash="dash"),
+                       hovertemplate="$%{x:,.2f}  $%{y:,.0f}<extra>today</extra>"),
+            go.Scatter(x=grid, y=at_exp, name=f"In {first_m} month{'s' if first_m > 1 else ''} (first expiry)",
+                       line=dict(color=T["core"], width=2.6),
+                       hovertemplate="$%{x:,.2f}  $%{y:,.0f}<extra>first expiry</extra>")])
+        fig.add_hline(y=0, line=dict(color=T["muted"], dash="dot", width=1))
+        fig.add_vline(x=S0, line=dict(color=T["ink"], width=1), annotation_text="today",
+                      annotation_font_color=T["muted"])
+        for i_, l in priced.iterrows():
+            fig.add_vline(x=l["strike $"], line=dict(color=T["muted"], dash="dot", width=1),
+                          annotation_text=f"{'Buy' if l['side'] > 0 else 'Sell'} {l['kind']} {l['strike']:.0f}%",
+                          annotation_font_color=T["muted"], annotation_position="top left" if i_ % 2 else "top right")
+        fig.update_xaxes(tickprefix="$", title=f"{und} price")
+        fig.update_yaxes(tickprefix="$", title="Profit / loss" + (" (stocks + options)" if with_port else ""))
+        show(fig, 400)
+
+        left_, right_ = st.columns(2)
+        left_.markdown("<h3>In plain words</h3>", unsafe_allow_html=True)
+        left_.html("<table class='tbl'>" + "".join(
+            f"<tr><td>{lab}</td><td class='num'><b class='{'up' if v >= 0 else 'down'}'>"
+            f"{'+' if v >= 0 else '−'}${abs(v):,.0f}</b></td></tr>" for lab, v in sandbox.plain(priced, S0, stocks))
+            + "</table><p class='note'>“Each day that passes” is the time decay: negative means the position "
+              "loses value just by waiting, positive means it earns it.</p>")
+        moves = [-0.3, -0.2, -0.1, -0.05, 0.0, 0.05, 0.1, 0.2]
+        wi = sandbox.what_if(priced, S0, rr, qq, moves, stocks)
+        right_.markdown(f"<h3>What if, in {first_m} month{'s' if first_m > 1 else ''}</h3>", unsafe_allow_html=True)
+        right_.html("<table class='tbl'><tr><th>" + und + " moves</th><th class='num'>You make</th></tr>" + "".join(
+            f"<tr><td>{m:+.0%}</td><td class='num'><b class='{'up' if v >= 0 else 'down'}'>"
+            f"{'+' if v >= 0 else '−'}${abs(v):,.0f}</b></td></tr>" for m, v in wi.items()) + "</table>")
+
+        with st.expander("Details: each leg's price and risk numbers"):
+            st.dataframe(priced[["side", "kind", "strike", "months", "contracts", "strike $", "vol", "price", "cost",
+                                 "delta $", "vega", "theta"]], hide_index=True, width="stretch",
+                         column_config={"side": st.column_config.NumberColumn("Side (+1 buy, −1 sell)", format="%d"),
+                                        "strike": st.column_config.NumberColumn("Strike %", format="%.0f%%"),
+                                        "strike $": st.column_config.NumberColumn("Strike $", format="dollar"),
+                                        "vol": st.column_config.NumberColumn("Model vol", format="percent"),
+                                        "price": st.column_config.NumberColumn("Price / share", format="dollar"),
+                                        "cost": st.column_config.NumberColumn("Cost (− = received)", format="dollar"),
+                                        "delta $": st.column_config.NumberColumn("Market exposure $", format="dollar"),
+                                        "vega": st.column_config.NumberColumn("Fear sensitivity $", format="dollar"),
+                                        "theta": st.column_config.NumberColumn("Time decay $ / day", format="dollar")})
+            st.html("<p class='note'>Prices are model mids (Black-Scholes on the backtest's fitted smile), before the "
+                    "bid-ask spread and commission." + (" <b>Calls are less checked:</b> the smile was fitted on put "
+                    "prices only, so call prices may be off." if (priced["kind"] == "call").any() else "") + "</p>")
+        with st.expander("What the words mean"):
+            st.html("<table class='tbl'>" + "".join(f"<tr><td><b>{t}</b></td><td>{x}</td></tr>"
+                                                    for t, x in sandbox.GLOSSARY) + "</table>")
+
+        st.markdown("<h3>Run it as a strategy</h3><p class='lede'>“Hedged: sandbox” is the fixed-puts strategy with "
+                    "these legs in place of its always-on SPY put. The same stocks, triggers, top-ups and budget. "
+                    "Each month, legs with no open position are bought again at the same % strikes, sized on the "
+                    "portfolio's market exposure. Longer legs are sold with about 3 months left (or at half their "
+                    "life). It then shows on every tab next to the other strategies.</p>", unsafe_allow_html=True)
+        if und != "SPY":
+            st.html(f"<p class='note'>The strategy puts these legs on <b>SPY</b>, not {und}.</p>")
+        saved_ = st.session_state.get("sandbox", ())
+        b1, b2, _ = st.columns([1.6, 1.4, 2])
+        if b1.button("Use these legs as “Hedged: sandbox”", icon=":material/play_arrow:", type="primary",
+                     key="sx_use", disabled=sandbox.to_engine(legs) == saved_):
+            st.session_state["sandbox"] = sandbox.to_engine(legs)
+            st.rerun()
+        if saved_ and b2.button("Remove the sandbox strategy", icon=":material/close:", key="sx_drop"):
+            st.session_state["sandbox"] = ()
+            st.rerun()
+        if saved_:
+            st.html("<p class='note'>Running now: " + ", ".join(
+                f"{'buy' if s_ > 0 else 'sell'} {m_:.0%} {k_} {n_} mo on {r_:.0%}" for s_, k_, m_, n_, r_ in saved_)
+                + ". Every tab reruns once with it (about a minute).</p>")
 
 # ---------- Market data tab ----------
 with tab_data:

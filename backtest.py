@@ -1,5 +1,5 @@
 """Phase 3 — daily backtest engine and metrics (PLAN.md §4, §8). Phase 5 — triggers (PLAN.md §5). Phase 7 — the
-"Full strategy" variant: triggers + the hedge book from hedging.py.
+"Hedged: fixed puts" variant: triggers + the hedge book from hedging.py.
 
     uv run backtest.py   # metrics table for every variant, caps check, trigger event log and its Mar 2020 check
 
@@ -20,10 +20,15 @@ import portfolio
 import universe
 
 CAP, COSTS, TRIG = data.CFG["capital"], data.CFG["costs"], data.CFG["triggers"]
-# The hedged strategies: the Full strategy and the same with a SPY overlay ([hedging] overrides on top of the
+# The hedged strategies: the fixed-puts strategy, the same with a SPY overlay, and regime puts ([hedging] overrides on top of the
 # run's own). Each runs through full_run and shows up in every dashboard tab.
-FULL_STRATEGIES = {"Full strategy": {}, "Full + delta hedging": {"overlay": "delta"},
-                   "Full + gamma scalping": {"overlay": "gamma"}}
+FULL_STRATEGIES = {"Hedged: fixed puts": {}, "Hedged: fixed puts + delta hedge": {"overlay": "delta"},
+                   "Hedged: fixed puts + gamma scalp": {"overlay": "gamma"}, "Hedged: regime puts": {"regime": True},
+                   # cheaper insurance: a 6-month put held ~3 months; the same with a monthly 85% put sold against it
+                   "Hedged: long-dated puts": {"base_legs": [[1, "put", 0.90, 6, 1.0]]},
+                   "Hedged: diagonal puts": {"base_legs": [[1, "put", 0.90, 6, 1.0], [-1, "put", 0.85, 1, 1.0]]}}
+SANDBOX = "Hedged: sandbox"  # the Options Sandbox's saved legs (hedge override sandbox_legs); runs only when set
+ALL_STRATEGIES = FULL_STRATEGIES | {SANDBOX: {"use_sandbox": True}}
 
 
 _SETTINGS_LOCK = threading.RLock()
@@ -534,11 +539,12 @@ def _variants(start, daily_trim, trig, hedge):
               "uhist": prices(uni_names + ["SPY"], asof - pd.DateOffset(years=2), days[-1]).ffill(),
               "trig": trig, "hedge_cfg": hedge}
     hedge_runs, full_logs = {}, {}
-    for k, cfg in FULL_STRATEGIES.items():
+    strategies = {k: v for k, v in ALL_STRATEGIES.items() if k != SANDBOX or hedge.get("sandbox_legs")}
+    for k, cfg in strategies.items():
         runs[k], flog, hedge_runs[k] = full_run(inputs, cfg)
         full_logs[k] = pd.DataFrame(flog, columns=["decision", "fill", "level", "trigger", "ticker", "action"])
         weights[k] = daily_weights(runs[k][2], px[names], runs[k][0])
-    full = "Full strategy"
+    full = "Hedged: fixed puts"
     hlog, hbook, hdaily = hedge_runs[full]
     spy_ret = px["SPY"].pct_change()
     rows = {k: metrics(nav, rf, spy_ret, trades) for k, (nav, _, trades) in runs.items()}
@@ -550,7 +556,7 @@ def _variants(start, daily_trim, trig, hedge):
     extra = inputs | {"unis": unis, "path": path, "log": log, "targets": targets, "weights": weights, "caps": caps,
              "triggers": triggers, "trigger_variant": trig_v, "tight_caps": tight, "full_variant": full,
              "full_triggers": full_logs[full], "hedge_log": hlog, "hedge_book": hbook, "hedge_daily": hdaily,
-             "full_strategies": list(FULL_STRATEGIES), "hedge_runs": hedge_runs, "full_trigger_logs": full_logs,
+             "full_strategies": list(strategies), "hedge_runs": hedge_runs, "full_trigger_logs": full_logs,
              "px": px[names], "hist": hist, "rf": rf, "vix": vix}
     return runs, table, extra
 
@@ -671,7 +677,7 @@ def trigger_report(tl, name, vix, tight):
           f"max stock {tight['max stock']:.2%}, max sector {tight['max sector']:.2%} -> {'OK' if ok else 'FAIL'}")
     if not TRIG["stock_level"]:
         print("Stock-level trims are off (config triggers.stock_level).")
-    print("Not built: earnings trigger (no verified earnings-date source). Puts: Full strategy, `uv run hedging.py`.")
+    print("Not built: earnings trigger (no verified earnings-date source). Puts: fixed-puts strategy, `uv run hedging.py`.")
 
 
 if __name__ == "__main__":
