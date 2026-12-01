@@ -11,7 +11,7 @@ US dollar index. Each non-market factor enters stocks as its residual vs SPY (SO
     r = beta_mkt × SPY + beta_sec × sector + beta_semis × semis (tech names only) + beta_rates × rates
         + beta_usd × dollar + noise
 with betas from `beta_window` days ending on the injection date (no lookahead). The portfolio, triggers and hedge
-book at the injection date are the Full strategy's real ones (a saved state, backtest.full_run(state=...)); the
+book at the injection date are the fixed-puts strategy's real ones (a saved state, backtest.full_run(state=...)); the
 stress days run through the same engine: monthly swaps and adds on shocked scores, risk parity on shocked
 covariance, option prices and cash on the shocked market and rates (options.use, backtest.rf_daily(shift)).
 """
@@ -40,13 +40,15 @@ SEMIS = "Information Technology"  # only these names get a semis beta
 PROXY = {"XLC": ["IYZ", "XLK"], "XLRE": ["IYR"], "SOXX": ["XLK"]}  # before the ETF existed; then SPY's return
 SHAPES = ["linear", "front-loaded", "V", "L", "stair-step"]
 MAIN = portfolio.main()
-VARIANT = {True: "Full strategy", False: f"{MAIN} + triggers"}  # the saved presets' two runs (uv run stress.py)
+VARIANT = {True: "Hedged: fixed puts", False: f"{MAIN} + triggers"}  # the saved presets' two runs (uv run stress.py)
+RENAMED = {"Full strategy": "Hedged: fixed puts", "Full + delta hedging": "Hedged: fixed puts + delta hedge",
+           "Full + gamma scalping": "Hedged: fixed puts + gamma scalp"}  # names in results saved before 2026-11-29
 
 
 def strategy(name):
-    """Strategy name -> (hedged, [hedging] overrides) for backtest.full_run: one of backtest.FULL_STRATEGIES, or
+    """Strategy name -> (hedged, [hedging] overrides) for backtest.full_run: one of backtest.ALL_STRATEGIES, or
     "<optimiser> + triggers" (no hedge book)."""
-    return (True, backtest.FULL_STRATEGIES[name]) if name in backtest.FULL_STRATEGIES else (False, {})
+    return (True, backtest.ALL_STRATEGIES[name]) if name in backtest.ALL_STRATEGIES else (False, {})
 
 # Historical episodes, first stress day -> trough. In-sample ones are also shown as they happened.
 HISTORY = {
@@ -468,7 +470,7 @@ def scenario(extra, base, sp, seed=None):
 
 
 def events(o, n):
-    """Trigger events and hedge trades during the stress days of the Full strategy path."""
+    """Trigger events and hedge trades during the stress days of the fixed-puts strategy path."""
     nav, flog, (hlog, _, _) = o["nav"], o["flog"], o["hedge"]
     end = nav.index[min(n, len(nav) - 1)]
     trig = pd.DataFrame([{"date": e["fill"], "what": "trigger", "detail": f"{e['trigger']}: {e['action']}"}
@@ -550,7 +552,7 @@ def main():
         check(runs, extra)
         return
     T = injection_date(extra)
-    print(f"\nStress engine: presets injected on {T:%Y-%m-%d} with the Full strategy's holdings, triggers and puts "
+    print(f"\nStress engine: presets injected on {T:%Y-%m-%d} with the fixed-puts strategy's holdings, triggers and puts "
           f"(seed {data.CFG['seed']}, {S['recovery']} recovery days)")
     base = saved(extra, T)
     rows, keep = [], {k: [] for k in ["navs", "events", "trades", "holdings", "moves"]}

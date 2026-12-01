@@ -10,7 +10,7 @@ etf_history_start = "1998-01-01"    # pre-sample stress replays (2000, 2008, ...
 [data]
 # Indices, vol indices and ETFs, all from Yahoo
 yahoo_extra = [
-  "SPY", "^VIX", "^VXN", "^VXD", "^VIX3M",
+  "SPY", "^VIX", "^VXN", "^VXD", "^VIX3M", "^VIX6M",  # VIX3M/6M: real vol term structure (options.py check)
   "XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY", "XLC", "XLRE",
   "IYZ", "IYR", "VNQ",
   "SOXX", "DX-Y.NYB",         # stress factors: semiconductors (2001+), US dollar index
@@ -63,9 +63,9 @@ random_portfolios = 2000
 
 [triggers]
 # PLAN.md §5 and §16. Signals are read on the decision day's close, actions fill the next day.
-port_3d = -0.05            # portfolio 3-day return -> emergency rebalance (+ SPY put spread in Full strategy)
+port_3d = -0.05            # portfolio 3-day return -> emergency rebalance (+ SPY put spread in fixed-puts strategy)
 drawdown = -0.10           # from the variant's own peak -> emergency rebalance + move derisk of equity to cash
-vix = 30                   # VIX close above this -> tighten caps (+ SPY put spread in Full strategy)
+vix = 30                   # VIX close above this -> tighten caps (+ SPY put spread in fixed-puts strategy)
 rv_ratio = 2.0             # portfolio 20d realised vol above this x its 252d vol (the "1y average") -> tighten caps
 stock_level = false        # stock trims off (2026-11-26): they cost ~2.8 pts CAGR/yr for little drawdown gain;
                            # protective puts ([hedging]) replace them
@@ -94,7 +94,7 @@ premium_stock = 0.65
 power_stock = 0.7
 skew_stock = 0.19
 curv_stock = 1.6
-tenor_alpha = 0.3          # skew flattening with expiry (picked on SPY 40–75 DTE puts)
+tenor_alpha = 0.5          # skew flattening with expiry; re-picked 2026-11-29 on SPY 40–75 DTE puts with the VIX term structure on (0.3 before it)
 vix_clip = [0.8, 2.0]
 garch_window = 1000        # daily returns per GARCH(1,1) fit
 horizon = 25               # trading days averaged in the GARCH forecast (~35 calendar days)
@@ -125,15 +125,22 @@ commission = 0.65          # per contract
 half_spread = 0.03         # of premium per share, minimum min_spread; half_spread_stress when VIX > costs.stress_vix
 half_spread_stress = 0.06
 min_spread = 0.05
-# Comparison variants switch these on (hedging.VARIANTS); the defaults are the Full strategy.
+# Comparison variants switch these on (hedging.VARIANTS); the defaults are the fixed-puts strategy.
 overlay = "none"           # SPY overlay: none, delta (delta hedging) or gamma (gamma scalping); see hedging.py.
-                           # backtest.FULL_STRATEGIES runs "Full + delta hedging" and "Full + gamma scalping" too
+                           # backtest.FULL_STRATEGIES runs "Hedged: fixed puts + delta hedge" and "Hedged: fixed puts + gamma scalp" too
 delta_target = 0.7         # delta hedging: whole-book market exposure held at this x the beta-adjusted stocks
 delta_band = 0.05          # delta hedging: re-hedge only when the SPY shares are this x stock value off target
 gamma_band = 0.05          # gamma scalping: same, for the scalping shares
 sizing = "notional"        # base put size: notional (ratio × exposure ÷ spot), delta, or delta_gamma
 shock = 0.10               # delta_gamma: the fall whose loss the puts' delta + gamma gain should match
 collar_call = 0.0          # > 0: also sell calls at this × spot on the base puts' shares (collar); 0 = off
+regime = false             # true: the base layer follows the market regime (hedging.REGIMES); "Hedged: regime puts"
+regime_dma = 200           # regime: SPY vs its average over this many days
+regime_band = 0.03         # ... within ± this of the average = sideways
+regime_vix = 25            # ... above the band with VIX over this = "up fear" (collar), else "up calm" (light spread)
+base_legs = []             # custom base layer replacing the base put: [[sign, kind, moneyness, months, ratio], ...]
+                           # e.g. [[1, "put", 0.9, 6, 1.0]] = a 6-month 90% put on 100% of exposure (hedging.py)
+roll_left = 91             # a custom leg is sold when its days left fall to this (or half its life, if shorter)
 sector_near = 0.0          # > 0: buy sector ETF stock_strikes spreads on sectors at or above this weight; 0 = off
 stock_top = 0.0           # > 0: single-stock puts on this top share of 7%+ holdings by score (old design) instead
                            # of the absolute stock_min_score

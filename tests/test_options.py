@@ -61,3 +61,16 @@ def test_implied_vol_round_trip_and_bounds():
     assert options.implied_vol(px, 100.0, K, 35 / 365, 0.04, 0.013) == pytest.approx(vols, abs=1e-8)
     # a put priced below intrinsic value has no implied vol
     assert np.isnan(options.implied_vol(np.array([5.0]), 100.0, np.array([110.0]), 35 / 365, 0.04, 0.0))[0]
+
+
+def test_term_structure_from_vix_curve(monkeypatch):
+    v = np.array([0.12, 0.15, 0.18])  # VIX, VIX3M, VIX6M: calm, upward sloping
+    assert options.curve_vol(v, 30) == pytest.approx(0.12) and options.curve_vol(v, 20) == pytest.approx(0.12)
+    assert options.curve_vol(v, 182) == pytest.approx(0.18) and options.curve_vol(v, 400) == pytest.approx(0.18)
+    # total variance linear in time between the points: 61 days = halfway from 30 to 91
+    assert options.curve_vol(v, 60.5) ** 2 * 60.5 == pytest.approx((0.12 ** 2 * 30 + 0.15 ** 2 * 91) / 2)
+    d = pd.Timestamp("2024-06-14")
+    curve = pd.DataFrame([[12.0, 15.0, 18.0]], index=[d], columns=["^VIX", "^VIX3M", "^VIX6M"])
+    monkeypatch.setattr(options, "term_curve", lambda: curve)
+    assert options.term("SPY", d, 35) == pytest.approx(1.0)
+    assert options.term("SPY", d, 182) == pytest.approx(0.18 / options.curve_vol(v, 35))

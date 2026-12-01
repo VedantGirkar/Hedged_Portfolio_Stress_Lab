@@ -51,9 +51,11 @@ short at a window end matches the full run (the basis for scoring every window f
 | Triggers | `backtest.py` | Emergency rebalances on sharp falls, 20% to cash on a 10% drawdown, tighter caps when VIX or volatility spikes |
 | Options | `options.py` | Black-Scholes with a GARCH + VIX volatility and a fitted smile, calibrated on real chains |
 | Hedging | `hedging.py` | Always-on 10% OTM SPY puts, put spreads on triggers and on large risky holdings, ≤3%/yr premium budget |
+| Strategies | `backtest.py` | Hedged strategies: **Hedged: fixed puts** (risk parity + triggers + always-on 1-month SPY puts; was "Full strategy"), **+ delta hedge**, **+ gamma scalp**, **Hedged: regime puts** (base follows SPY's 200-day trend and VIX), **Hedged: long-dated puts** (6-month put held ~3 months), **Hedged: diagonal puts** (the same plus a monthly 85% put sold against it), and **Hedged: sandbox** (your Options Sandbox legs, when saved) |
+| Options Sandbox | `sandbox.py` | Pick a goal and a template, edit legs (buy/sell, put/call, strike, expiry, size as % of the portfolio), see cost, worst/best case, breakevens, a what-if table and the Greeks in plain words; one click runs the legs as "Hedged: sandbox" on every tab |
 | Stress | `stress.py` | Historical replays and hypothetical factor shocks injected into the live portfolio, run through the same engine |
 | Validation | `validate.py` | Anchored walk-forward over a 48-setting grid, out-of-sample curve 2021 onward |
-| Dashboard | `app.py` | Universe, Portfolio, Performance, Risk, Frontiers, Hedging, Stress, Market data tabs |
+| Dashboard | `app.py` | Settings, Universe, Portfolio, Performance, Risk, Frontiers, Hedging, Options Sandbox, Stress, Market data tabs |
 
 ## Validation
 

@@ -23,6 +23,22 @@ close when it is more than its band (delta_band / gamma_band) of the stock value
             + the shares) at delta_target × the stocks' beta-adjusted exposure
     gamma   gamma scalping: SPY shares undo the drift of the SPY puts' delta since each was bought (buy SPY as the
             puts gain delta in a fall, sell as they lose it), banking the swings; stock exposure is left alone
+
+Regime puts (`regime = true`; backtest.FULL_STRATEGIES "Hedged: regime puts"): at each monthly roll the base layer
+is reshaped by the market regime, read on the decision day's close (REGIMES):
+    down      SPY below its regime_dma-day average by more than regime_band: the plain base put (as fixed puts)
+    sideways  SPY within ±regime_band of the average: base put + a 105% call sold on the same shares (collar)
+    up fear   SPY above the band and VIX > regime_vix: collar, as sideways (puts are dear, the call pays for them)
+    up calm   SPY above the band, VIX <= regime_vix: a 90/80 put spread on half the exposure (cheap, lighter cover)
+Top-ups and single-stock spreads are unchanged.
+shortcut: the regime is read once a month at the roll, with no confirmation days; that is the only whipsaw filter.
+
+Custom base legs (`base_legs`, or `sandbox_legs` when `use_sandbox`: the Options Sandbox's saved strategy) replace
+the base put: each leg [sign, kind, moneyness, months, ratio] is its own SPY position (+1 bought, -1 sold; put or
+call; strike = moneyness × spot; the n-th monthly expiry; ratio × base_ratio × beta-adjusted exposure). A leg is
+bought at a monthly rebalance when it has no open position and is sold at the rebalance when its days left fall to
+roll_at = min(roll_left, half its life), so a 6-month put is held ~3 months, skipping its steepest decay.
+shortcut: a leg keeps the size it was bought at until it rolls (exposure drift between rolls is not re-hedged).
 """
 import numpy as np
 import pandas as pd
@@ -38,7 +54,7 @@ LOG_COLS = ["date", "id", "layer", "ticker", "action", "contracts", "strike", "s
 SECTOR_ETF = {"Information Technology": "XLK", "Financials": "XLF", "Health Care": "XLV", "Energy": "XLE",
               "Consumer Discretionary": "XLY", "Consumer Staples": "XLP", "Industrials": "XLI", "Materials": "XLB",
               "Utilities": "XLU", "Real Estate": "XLRE", "Communication Services": "XLC"}
-VARIANTS = {  # setting overrides on top of [hedging]; "Full strategy" is the defaults
+VARIANTS = {  # setting overrides on top of [hedging]; "Hedged: fixed puts" is the defaults
     "Old design": {"base_ratio": 0.0, "topup_strikes": [0.95], "topup_ratio": 1.0, "stock_min_weight": 0.0,
                    "stock_top": 0.2, "stock_strikes": [0.95]},
     "Collar": {"collar_call": 1.05},
@@ -48,6 +64,28 @@ VARIANTS = {  # setting overrides on top of [hedging]; "Full strategy" is the de
     "Sensitive triggers": {"triggers": {"port_3d": -0.03, "drawdown": -0.07, "vix": 25, "rv_ratio": 1.5,
                                         "cooldown": 3, "spy_dma": 200}},
 }
+REGIMES = {"down": {}, "sideways": {"collar_call": 1.05}, "up fear": {"collar_call": 1.05},
+           "up calm": {"base_ratio": 0.5, "base_strikes": [0.90, 0.80]}}  # base-layer overrides per regime
+
+
+def legs_of(h):
+    """The custom base legs in use ([] = the classic base put)."""
+    return h.get("sandbox_legs", []) if h.get("use_sandbox") else h["base_legs"]
+
+
+def roll_at(months, h):
+    """Days left at which a leg of `months` is rolled: roll_left, but never before half its life."""
+    return min(h["roll_left"], months * 30.4 / 2)
+
+
+def regime(spy, vix_close, h):
+    """Market regime from SPY closes up to the decision day (a Series) and that day's VIX close. -> REGIMES key."""
+    gap = spy.iloc[-1] / spy.iloc[-h["regime_dma"]:].mean() - 1
+    if gap < -h["regime_band"]:
+        return "down"
+    if gap <= h["regime_band"]:
+        return "sideways"
+    return "up fear" if vix_close > h["regime_vix"] else "up calm"
 
 
 # ---------- calendar, sizing, costs ----------
@@ -55,7 +93,7 @@ VARIANTS = {  # setting overrides on top of [hedging]; "Full strategy" is the de
 def expiries(days):
     """Monthly expiries: 3rd Friday, or the trading day before it when that Friday is a holiday. Past the last
     trading day the Friday is kept."""
-    fridays = pd.date_range(days[0], days[-1] + pd.Timedelta(days=120), freq="WOM-3FRI")
+    fridays = pd.date_range(days[0], days[-1] + pd.Timedelta(days=400), freq="WOM-3FRI")  # room for 12-month legs
     return pd.DatetimeIndex([days[days <= f][-1] if f <= days[-1] else f for f in fridays])
 
 
@@ -150,7 +188,8 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
     A position is a long put, a put spread (long + short put) or a short call (collar), all on one underlying."""
     h = H | (cfg or {})
     exps = expiries(days)
-    s = {"pos": [], "spent": [], "blocked": False, "base_cost": 0.0, "id": 0, "q": 0.0}  # q: overlay SPY shares
+    s = {"pos": [], "spent": [], "blocked": False, "base_cost": 0.0, "id": 0, "q": 0.0,  # q: overlay SPY shares
+         "regime": None}  # regime: set at each roll when h["regime"] is on
     out = {"log": [], "book": [], "daily": [], "state": s}  # state: saved and restored for stress runs
 
     def spent(d, layer=None):
@@ -179,7 +218,7 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
         note(d, p, action, p["n"], mid, cash, cost, total)
         return cash
 
-    def buy(d, layer, ticker, mny, expiry, shares, room, total, action="Buy", kind="put", sg=None):
+    def buy(d, layer, ticker, mny, expiry, shares, room, total, action="Buy", kind="put", sg=None, tag=None):
         """Open a put (one moneyness), put spread (two) or, with sg=[-1], a short call on `shares` of underlying
         (or shares(mark) for Greek-based sizing), cut to the budget room. -> cash paid (negative: a credit)."""
         m = mark(ticker, d, np.array(mny) * options.spot(ticker, d), expiry, kind)
@@ -193,7 +232,7 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
         s["id"] += 1
         p = {"id": s["id"], "layer": layer, "ticker": ticker, "strikes": list(m["spot"] * np.array(mny)), "sg": sg,
              "kind": kind, "expiry": expiry, "n": n, "shares": 100.0 * n, "opened": d, "m": m,
-             "d0": float(sg @ m["delta"])}  # delta per share when bought: the gamma overlay's anchor
+             "d0": float(sg @ m["delta"])} | (tag or {})  # d0: delta per share when bought (gamma overlay)
         cost = p["shares"] * (per_share - mid) + n * len(mny) * h["commission"]
         paid = p["shares"] * mid + cost
         s["pos"].append(p)
@@ -256,9 +295,10 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
         for p in [p for p in s["pos"] if not p.get("left")]:
             if p["layer"] == "stock" and p["ticker"] not in held.index:
                 flow += close(d, p, "Close (stock sold)", total)
-            elif rebalance and p["expiry"] < nxt:
+            elif rebalance and (p["expiry"] < nxt or (p["expiry"] - d).days <= p.get("roll_at", -1)):
                 flow += close(d, p, "Roll" if p["layer"] != "top-up" else "Close (roll date)", total)
-            elif p["kind"] == "put" and p["strikes"][0] > options.spot(p["ticker"], prev) * (1 + h["monetise"]):
+            elif p["kind"] == "put" and p["sg"][0] > 0 \
+                    and p["strikes"][0] > options.spot(p["ticker"], prev) * (1 + h["monetise"]):
                 flow += close(d, p, "Monetise", total)  # decided on prev's close
                 rebuy.append(p)
 
@@ -273,15 +313,33 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
             room = h["budget"] * total - spent(d)
 
             # 3. buys, base first: top-ups and stock spreads leave room for the next base roll
-            if h["base_ratio"] > 0 and (rebalance or any(p["layer"] == "base" for p in rebuy)):
+            if h["regime"] and rebalance:
+                s["regime"] = regime(px.loc[:prev, "SPY"], vix[prev], h)
+            hb = h | REGIMES.get(s["regime"], {}) if h["regime"] else h  # base-layer settings this month
+            legs = legs_of(h)
+            if rebalance and legs:
+                s["base_cost"] = 0.0  # what this month's leg purchases cost (room kept for the next roll)
+            for i, (sg_, kind, mny, months, ratio) in enumerate(legs if hb["base_ratio"] > 0 else []):
+                if any(p.get("leg") == i and not p.get("left") for p in s["pos"]):
+                    continue
+                old = next((p for p in rebuy if p.get("leg") == i), None)
+                if rebalance or old:
+                    exp = old["expiry"] if old else expiry_after(exps, d, int(months))
+                    paid = buy(d, "base", "SPY", [mny], exp, ratio * hb["base_ratio"] * exposure / spy, room, total,
+                               "Rebuy" if old else "Buy", kind=kind, sg=[float(sg_)],
+                               tag={"leg": i, "roll_at": roll_at(months, h)})
+                    flow, room = flow - paid, room - paid
+                    if rebalance:
+                        s["base_cost"] += paid
+            if not legs and hb["base_ratio"] > 0 and (rebalance or any(p["layer"] == "base" for p in rebuy)):
                 exp = next((p["expiry"] for p in rebuy if p["layer"] == "base"), nxt)
-                paid = buy(d, "base", "SPY", [h["base_moneyness"]], exp, lambda m: base_shares(exposure, m, h), room,
-                           total, "Buy" if rebalance else "Rebuy")
+                paid = buy(d, "base", "SPY", hb.get("base_strikes", [hb["base_moneyness"]]), exp,
+                           lambda m: base_shares(exposure, m, hb), room, total, "Buy" if rebalance else "Rebuy")
                 flow, room = flow - paid, room - paid
                 if rebalance:
                     s["base_cost"] = paid
-                    if paid > 0 and h["collar_call"] > 0:  # collar: sell calls on the same shares to fund the puts
-                        credit = buy(d, "collar", "SPY", [h["collar_call"]], exp, s["pos"][-1]["shares"], room, total,
+                    if paid > 0 and hb["collar_call"] > 0:  # collar: sell calls on the same shares to fund the puts
+                        credit = buy(d, "collar", "SPY", [hb["collar_call"]], exp, s["pos"][-1]["shares"], room, total,
                                      kind="call", sg=[-1.0])
                         flow, room = flow - credit, room - credit
             free = room - (0.0 if rebalance else s["base_cost"])  # after a roll the base is paid for this month
@@ -343,7 +401,7 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
         out["daily"].append({"date": d, "book": book, "spent_12m": spent(d),
                              "total": cash + flow + values.sum() + book + ov, "cash": cash + flow,
                              "blocked": s["blocked"], "overlay_shares": s["q"], "overlay_value": ov,
-                             "overlay_flow": ov_flow, "overlay_traded": ov_traded})
+                             "overlay_flow": ov_flow, "overlay_traded": ov_traded, "regime": s["regime"]})
         return flow, book + ov
 
     return mark_book, trade, out

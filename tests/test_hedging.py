@@ -144,3 +144,44 @@ def test_exposures_beta_adjust_stocks_and_count_put_delta():
     assert e["Stocks (beta-adjusted)"].iloc[-1] == pytest.approx(1.0)  # 0.5 of value at beta 2
     assert e["Options delta"].iloc[-1] == pytest.approx(-0.1)
     assert e["Net"].iloc[-1] == pytest.approx(0.9)
+
+
+def test_regime_reads_trend_band_and_vix():
+    h = hedging.H | {"regime_dma": 4, "regime_band": 0.03, "regime_vix": 25}
+    spy = lambda last: pd.Series([100.0, 100.0, 100.0, last])  # average (300 + last) / 4
+    assert hedging.regime(spy(90.0), 15, h) == "down"        # 7.5% below its average
+    assert hedging.regime(spy(101.0), 40, h) == "sideways"   # within the band, VIX ignored
+    assert hedging.regime(spy(110.0), 30, h) == "up fear"
+    assert hedging.regime(spy(110.0), 15, h) == "up calm"
+    assert set(hedging.REGIMES) == {"down", "sideways", "up fear", "up calm"}
+
+
+def test_custom_legs_long_put_held_half_its_life_short_put_rolls_monthly(monkeypatch):
+    days = pd.bdate_range("2024-01-01", "2024-12-31")
+    px = pd.DataFrame({"A": 100.0, "SPY": 100.0}, index=days)
+    monkeypatch.setattr(options, "spot", lambda t, d: 100.0)
+    one = lambda x: np.atleast_1d(np.asarray(x, float))
+    monkeypatch.setattr(options, "price", lambda t, d, m, n, kind="put": {
+        "spot": 100.0, "strike": one(m) * 100, "vol": one(m) * 0 + 0.2, "price": one(m) * 0 + 1.0,
+        "delta": one(m) * 0 - 0.3, "gamma": one(m) * 0, "vega": one(m) * 0, "theta": one(m) * 0})
+    legs = [[1, "put", 0.90, 6, 1.0], [-1, "put", 0.85, 1, 1.0]]
+    _, trade, out = hedging.keeper(days, px, {days[0]: pd.DataFrame({"ticker": ["A"]})}, [], pd.Series(15.0, index=days),
+                                   {"base_legs": legs, "stock_min_weight": 1.0})
+    rebal = pd.date_range("2024-01-01", "2024-08-31", freq="WOM-2FRI")
+    for d in rebal:
+        trade(d, 50_000.0, pd.Series({"A": 950_000.0}), True)
+    log = pd.DataFrame(out["log"])
+    long_ = log[log["strike"] == 90.0]
+    short = log[log["strike"] == 85.0]
+    # Jan put (Jul expiry) kept while > 91 days are left: 98 on Apr 12, 70 on May 10 -> rolled into a Nov put
+    assert list(long_["action"]) == ["Buy", "Roll", "Buy"]
+    assert list(long_["date"].dt.strftime("%m-%d")) == ["01-12", "05-10", "05-10"]
+    assert (short["action"] == "Buy").sum() == len(rebal)  # a new short put every month
+    assert (short.loc[short["action"] == "Buy", "cash"] > 0).all()  # sold: cash comes in
+    assert long_["contracts"].iloc[0] == 95  # 950k exposure (beta 1) / $100 / 100 shares
+
+
+def test_sandbox_legs_only_when_switched_on():
+    h = hedging.H | {"base_legs": [], "sandbox_legs": [[1, "put", 0.9, 1, 1.0]]}
+    assert hedging.legs_of(h) == [] and hedging.legs_of(h | {"use_sandbox": True}) == h["sandbox_legs"]
+    assert hedging.roll_at(6, h | {"roll_left": 91}) == 91 and hedging.roll_at(1, h) == pytest.approx(15.2)
