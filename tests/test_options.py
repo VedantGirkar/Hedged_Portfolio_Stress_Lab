@@ -74,3 +74,14 @@ def test_term_structure_from_vix_curve(monkeypatch):
     monkeypatch.setattr(options, "term_curve", lambda: curve)
     assert options.term("SPY", d, 35) == pytest.approx(1.0)
     assert options.term("SPY", d, 182) == pytest.approx(0.18 / options.curve_vol(v, 35))
+
+
+def test_calls_cached_apart_from_puts(tmp_path, monkeypatch):
+    monkeypatch.setattr(options, "CHAINS", tmp_path)
+    d = pd.Timestamp("2021-01-08")
+    path = options.chain_path(d, "AAPL", "Call")
+    assert path.parent == tmp_path / "calls"
+    path.parent.mkdir()
+    pd.DataFrame({"date": ["2021-01-08"], "act_symbol": ["AAPL"], "expiration": ["2021-02-19"], "strike": [140.0],
+                  "bid": [1.0], "ask": [1.2], "vol": [0.3]}).to_parquet(path)
+    assert options.chains().empty  # the put fit never reads calls

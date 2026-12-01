@@ -307,6 +307,21 @@ One project, built in layers. Every phase **uses the output of the phase before 
 
 Phase 6 only needs Phase 1, so it can be built alongside 4–5 if wanted; it joins the main line in Phase 7.
 
+### Next: stock call overwrite (branch `stock-call-overwrite`, planned 2026-12-01)
+New strategy "Hedged: long-dated puts + call overwrite", added beside the others; promote only if it wins walk-forward.
+- Base unchanged (long-dated SPY puts). On each 2nd-Friday rebalance, for every holding at ≥ 7% weight: sell ~1-month
+  ~0.25-delta calls on 50% of its shares (whole contracts), buy a cap call ~10% above the short strike (call spread =
+  the gamma hedge). Credit goes to the hedge reserve and counts against the 3% budget as a net cost.
+- Pin rule: buy the spread back if spot is within 2% of the short strike with ≤ 10 days left. Rally through the strike:
+  close at the next roll, no roll up-and-out. A trim below the covered shares buys the extra calls back the same day.
+- Report: net credit / yr, payout on the calls, short gamma in the last 10 days, CAGR / Sharpe / max DD / hedge P&L vs
+  long-dated puts. Pass bar: hedge P&L better than −0.84 %/yr and CAGR ≥ 15.07 % with max DD no worse than −19.8 %.
+- Steps: (1) download calls (`uv run options.py --calls`, data/chains/calls/, every month, SPY + held names, all
+  listed expiries) — done in code, user runs it; (2) fit a call smile (today calls reuse the put smile); (3) short-call
+  legs in hedging.py; (4) strategy + dashboard; (5) walk-forward.
+- Data limits: DoltHub from Jan 2020 only (2018–19 modelled), ~11 strikes per expiry, many names list monthly expiries
+  only; no earnings dates; real stock calls are American (early assignment before ex-dividend), the pricer is European.
+
 ## 14. Pitfalls checklist
 
 - Survivorship → point-in-time membership; log missing delisted prices.

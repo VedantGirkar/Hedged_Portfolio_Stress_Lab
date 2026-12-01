@@ -3,6 +3,7 @@
     uv run options.py             # download missing DoltHub chains, then print sample prices & Greeks,
                                   # the put-call parity check, the calibration and the model-vs-DoltHub error table
     uv run options.py --report    # same, no downloads
+    uv run options.py --calls     # only download calls (SPY + held names, every month) into data/chains/calls/
 
 Black-Scholes, European, continuous dividend yield q. Implied vol model:
     base = GARCH_i × clip(VIX / GARCH_SPY, 0.8, 2.0)
@@ -270,26 +271,29 @@ def dolt(sql):
     raise RuntimeError(f"DoltHub query failed: {sql}")
 
 
-def chain_path(d, ticker):
-    return CHAINS / f"{d:%Y-%m-%d}_{ticker}.parquet"
+def chain_path(d, ticker, kind="Put"):
+    # calls live in chains/calls/ so chains() and the put fit never see them
+    return (CHAINS if kind == "Put" else CHAINS / "calls") / f"{d:%Y-%m-%d}_{ticker}.parquet"
 
 
-def fetch_chains(d, tickers, expiration=None):
-    """Puts for several names on one day in one query (each query takes 10–40 s, so batch), optionally one
+def fetch_chains(d, tickers, expiration=None, kind="Put"):
+    """Puts (or kind="Call") for several names on one day in one query (each query takes 10–40 s, so batch), optionally one
     expiry only (keeps a 20-name batch under the API's 1,000-row cap). Cached per name; an empty file marks
     'no data', so it isn't asked again. Returns {ticker: frame}."""
-    todo = [t for t in tickers if not chain_path(d, t).exists()]
+    todo = [t for t in tickers if not chain_path(d, t, kind).exists()]
     if todo:
         names = "','".join(todo)
         exp = f" AND expiration = '{expiration:%Y-%m-%d}'" if expiration is not None else ""
         df = dolt("SELECT date, act_symbol, expiration, strike, bid, ask, vol FROM option_chain "
-                  f"WHERE date = '{d:%Y-%m-%d}' AND call_put = 'Put' AND act_symbol IN ('{names}'){exp}")
+                  f"WHERE date = '{d:%Y-%m-%d}' AND call_put = '{kind}' AND act_symbol IN ('{names}'){exp}")
         df = df.reindex(columns=["date", "act_symbol", "expiration", "strike", "bid", "ask", "vol"])
-        CHAINS.mkdir(exist_ok=True)
+        if len(df) >= 1000:
+            print(f"\nWarning: {d:%Y-%m-%d} {kind}s hit DoltHub's 1,000-row cap, some strikes are missing")
+        chain_path(d, "x", kind).parent.mkdir(parents=True, exist_ok=True)
         for t in todo:
-            df[df["act_symbol"] == t].to_parquet(chain_path(d, t))
+            df[df["act_symbol"] == t].to_parquet(chain_path(d, t, kind))
         time.sleep(OPT["dolt_pause_s"])
-    return {t: pd.read_parquet(chain_path(d, t)) for t in tickers}
+    return {t: pd.read_parquet(chain_path(d, t, kind)) for t in tickers}
 
 
 def keep_names(d):
@@ -305,16 +309,38 @@ def sample_plan():
     return [(f, list(days[days <= f][-5:][::-1])) for f in fridays]
 
 
+def spy_day(cands):
+    """First candidate day with SPY puts, and the SPY expiry nearest 35 DTE that day (None, None if none)."""
+    day = next((d for d in cands if len(fetch_chains(d, ["SPY"])["SPY"])), None)
+    if day is None:
+        return None, None
+    exps = pd.to_datetime(fetch_chains(day, ["SPY"])["SPY"]["expiration"].unique())
+    return day, exps[np.abs((exps - day).days - 35).argmin()]
+
+
 def download():
     """Find the first candidate day with SPY data each month, then fetch the held names on that day, on the
     SPY expiry nearest 35 DTE (DoltHub lists the same expiries for every name on a day)."""
     plan = sample_plan()
     for i, (f, cands) in enumerate(plan):
-        day = next((d for d in cands if len(fetch_chains(d, ["SPY"])["SPY"])), None)
+        day, exp = spy_day(cands)
         if day is not None and f.month % OPT["stock_every"] == 1 % OPT["stock_every"]:
-            exps = pd.to_datetime(fetch_chains(day, ["SPY"])["SPY"]["expiration"].unique())
-            exp = exps[np.abs((exps - day).days - 35).argmin()]
             fetch_chains(day, keep_names(day), exp)
+        print(f"\r{i + 1}/{len(plan)} months", end="", flush=True)
+    print()
+
+
+def download_calls():
+    """Calls for SPY and every held name, EVERY month, on the same day as the puts, all listed expiries (DoltHub
+    keeps ~11 strikes per expiry, and many names lack SPY's weekly expiry). Batches of 10 names keep a query under
+    the 1,000-row cap. Resumable: cached per name, so a stopped run picks up where it left off."""
+    plan = sample_plan()
+    for i, (f, cands) in enumerate(plan):
+        day, _ = spy_day(cands)
+        if day is not None:
+            names = ["SPY"] + keep_names(day)
+            for j in range(0, len(names), 10):
+                fetch_chains(day, names[j:j + 10], kind="Call")
         print(f"\r{i + 1}/{len(plan)} months", end="", flush=True)
     print()
 
@@ -439,6 +465,9 @@ def parity_check(S=100.0, T=35 / 365, r=0.04, q=0.013, vol=0.2):
 
 
 def main():
+    if "--calls" in sys.argv:
+        download_calls()
+        return
     if "--report" not in sys.argv:
         download()
     pd.set_option("display.width", 160)
