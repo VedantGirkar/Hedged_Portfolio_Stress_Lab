@@ -33,6 +33,12 @@ stress and walk-forward results show only for the start they were run on. Starts
 uv run pytest
 ```
 
+**Saved results (cache):** engine results (the base runs and each hedged strategy) are saved in `data/cache/`, so a
+restart or a second `uv run` loads them in under a second instead of rerunning (~1.5 min). They are keyed by the
+engine code, `config.toml`, the data files and the settings, so any change reruns only what it affects (a hedge
+setting or sandbox legs: just the hedged strategies). Add `--no-cache` to a script (or set `NO_CACHE=1`) to skip
+it; the dashboard's Settings tab has *Clear saved results*. Size cap: `[cache] max_gb`.
+
 Downloaded data (`data/prices/`, `data/chains/`, the parquet files) is not in the repo; `data.py` and `options.py`
 rebuild it. The hand-made inputs (`data/*.csv`), the frozen `selections/` and the walk-forward runs
 (`data/walkforward/`) are committed.

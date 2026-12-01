@@ -14,6 +14,7 @@ from contextlib import contextmanager
 import numpy as np
 import pandas as pd
 
+import cache
 import data
 import hedging
 import portfolio
@@ -490,6 +491,40 @@ def variants(start=None, daily_trim=True, trig=None, hedge=None, port=None):
 
 def _variants(start, daily_trim, trig, hedge):
     start = start or data.CFG["dates"]["start"]
+    sectors_at = sector_lookup()
+    # cached on disk (cache.py): the base runs by start, portfolio and trigger settings; each hedged strategy also
+    # by the hedging settings, so changing hedge settings or sandbox legs reruns only the hedged strategies
+    base_key = cache.key(cache.inputs(start), start, daily_trim, dict(portfolio.P), trig)
+    b = cache.load_or_run("base", base_key, lambda: _base(start, daily_trim, trig, sectors_at))
+    runs, weights, px, names, rf = dict(b["runs"]), dict(b["weights"]), b["px"], b["names"], b["rf"]
+    inputs = {"px": px[names], "hist": b["hist"], "rf": rf, "vix": b["vix"], "targets": b["targets"],
+              "exempt": b["exempt"], "last_real": b["last_real"], "unis": b["unis"], "uhist": b["uhist"],
+              "trig": trig, "hedge_cfg": hedge, "cache_key": base_key}
+    hedge_runs, full_logs = {}, {}
+    strategies = {k: v for k, v in ALL_STRATEGIES.items() if k != SANDBOX or hedge.get("sandbox_legs")}
+    for k, cfg in strategies.items():
+        runs[k], flog, hedge_runs[k] = cached_full_run(inputs, cfg)
+        full_logs[k] = pd.DataFrame(flog, columns=["decision", "fill", "level", "trigger", "ticker", "action"])
+        weights[k] = daily_weights(runs[k][2], px[names], runs[k][0])
+    full = "Hedged: fixed puts"
+    hlog, hbook, hdaily = hedge_runs[full]
+    spy_ret = px["SPY"].pct_change()
+    rows = {k: metrics(nav, rf, spy_ret, trades) for k, (nav, _, trades) in runs.items()}
+    for k, (hl, _, hd) in hedge_runs.items():
+        rows[k] = with_hedge(rows[k], hl, hd, runs[k][0])
+    table = pd.DataFrame(rows).T
+    caps = pd.DataFrame({k: cap_check(w, sectors_at) for k, w in weights.items()}).T
+    triggers = pd.DataFrame(b["tlog"], columns=["decision", "fill", "level", "trigger", "ticker", "action"])
+    extra = inputs | {"unis": b["unis"], "path": b["path"], "log": b["log"], "weights": weights, "caps": caps,
+             "triggers": triggers, "trigger_variant": b["trig_v"], "tight_caps": b["tight"], "full_variant": full,
+             "full_triggers": full_logs[full], "hedge_log": hlog, "hedge_book": hbook, "hedge_daily": hdaily,
+             "full_strategies": list(strategies), "hedge_runs": hedge_runs, "full_trigger_logs": full_logs}
+    return runs, table, extra
+
+
+def _base(start, daily_trim, trig, sectors_at):
+    """Everything in variants() before the hedged strategies: prices, the name path, the Phase 3 baselines, the
+    five optimisers and Risk parity + triggers. -> dict (saved by cache.load_or_run)."""
     unis, path, log = name_path(start)
     first = next(iter(unis.values()))
     core = first.loc[first["role"] == "core", "ticker"].tolist()
@@ -503,7 +538,6 @@ def _variants(start, daily_trim, trig, hedge):
     days = px.index
     rf, vix = rf_daily(days), vix_on(days)
     invest = 1 - CAP["reserve"]
-    sectors_at = sector_lookup()
 
     # Phase 3 baselines on the year-0 core 10.
     # shortcut: buy & hold never sells a name that stops trading (it sits at its last price, no interest).
@@ -532,33 +566,20 @@ def _variants(start, daily_trim, trig, hedge):
     T = TRIG | trig
     tight = cap_check(weights[trig_v].loc[keeper.tight_days], sectors_at, (T["tight_max_weight"], T["tight_max_sector"]))
     tight["days"] = len(keeper.tight_days)
-    # Phase 7: the same again with the hedge book (its own triggers: they read its own NAV)
     uni_names = sorted({t for u in unis.values() for t in u["ticker"]} | set(names))
-    inputs = {"px": px[names], "hist": hist, "rf": rf, "vix": vix, "targets": targets, "exempt": exempt,
-              "last_real": last_real, "unis": unis,
-              "uhist": prices(uni_names + ["SPY"], asof - pd.DateOffset(years=2), days[-1]).ffill(),
-              "trig": trig, "hedge_cfg": hedge}
-    hedge_runs, full_logs = {}, {}
-    strategies = {k: v for k, v in ALL_STRATEGIES.items() if k != SANDBOX or hedge.get("sandbox_legs")}
-    for k, cfg in strategies.items():
-        runs[k], flog, hedge_runs[k] = full_run(inputs, cfg)
-        full_logs[k] = pd.DataFrame(flog, columns=["decision", "fill", "level", "trigger", "ticker", "action"])
-        weights[k] = daily_weights(runs[k][2], px[names], runs[k][0])
-    full = "Hedged: fixed puts"
-    hlog, hbook, hdaily = hedge_runs[full]
-    spy_ret = px["SPY"].pct_change()
-    rows = {k: metrics(nav, rf, spy_ret, trades) for k, (nav, _, trades) in runs.items()}
-    for k, (hl, _, hd) in hedge_runs.items():
-        rows[k] = with_hedge(rows[k], hl, hd, runs[k][0])
-    table = pd.DataFrame(rows).T
-    caps = pd.DataFrame({k: cap_check(w, sectors_at) for k, w in weights.items()}).T
-    triggers = pd.DataFrame(tlog, columns=["decision", "fill", "level", "trigger", "ticker", "action"])
-    extra = inputs | {"unis": unis, "path": path, "log": log, "targets": targets, "weights": weights, "caps": caps,
-             "triggers": triggers, "trigger_variant": trig_v, "tight_caps": tight, "full_variant": full,
-             "full_triggers": full_logs[full], "hedge_log": hlog, "hedge_book": hbook, "hedge_daily": hdaily,
-             "full_strategies": list(strategies), "hedge_runs": hedge_runs, "full_trigger_logs": full_logs,
-             "px": px[names], "hist": hist, "rf": rf, "vix": vix}
-    return runs, table, extra
+    uhist = prices(uni_names + ["SPY"], asof - pd.DateOffset(years=2), days[-1]).ffill()
+    return {"unis": unis, "path": path, "log": log, "names": names, "last_real": last_real, "hist": hist, "px": px,
+            "rf": rf, "vix": vix, "runs": runs, "weights": weights, "targets": targets, "exempt": exempt,
+            "trig_v": trig_v, "tlog": tlog, "tight": tight, "uhist": uhist}
+
+
+def cached_full_run(extra, cfg=None):
+    """full_run(extra, cfg) from the disk cache when extra came from variants() (it carries the base runs' cache
+    key; the hedging settings and cfg complete it), else computed as usual."""
+    if "cache_key" not in extra:
+        return full_run(extra, cfg)
+    k = cache.key(extra["cache_key"], extra.get("hedge_cfg", {}), cfg or {})
+    return cache.load_or_run("strategy", k, lambda: full_run(extra, cfg))
 
 
 def full_run(extra, cfg=None, hedged=True, state=None, opt=None):
@@ -607,7 +628,7 @@ def hedge_variants(extra):
     spy_ret = extra["hist"]["SPY"].reindex(extra["px"].index).pct_change()
     rows, navs = {}, {}
     for k, cfg in hedging.VARIANTS.items():
-        (nav, _, trades), _, (hlog, _, hdaily) = full_run(extra, cfg)
+        (nav, _, trades), _, (hlog, _, hdaily) = cached_full_run(extra, cfg)
         rows[k] = with_hedge(metrics(nav, extra["rf"], spy_ret, trades), hlog, hdaily, nav) | {
             "Budget used (max)": hedging.budget_check(hlog)}
         navs[k] = nav
