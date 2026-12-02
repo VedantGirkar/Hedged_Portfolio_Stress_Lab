@@ -85,3 +85,22 @@ def test_calls_cached_apart_from_puts(tmp_path, monkeypatch):
     pd.DataFrame({"date": ["2021-01-08"], "act_symbol": ["AAPL"], "expiration": ["2021-02-19"], "strike": [140.0],
                   "bid": [1.0], "ask": [1.2], "vol": [0.3]}).to_parquet(path)
     assert options.chains().empty  # the put fit never reads calls
+
+
+def test_call_wing_only_moves_strikes_above_spot():
+    m = np.array([0.9, 1.0, 1.1])
+    same = options.smile(0.2, m, 0.9, 0.3)
+    wing = options.smile(0.2, m, 0.9, 0.3, skew_up=0.2, curv_up=1.0)
+    assert np.allclose(wing[:2], same[:2]) and wing[2] > same[2]  # flatter call skew: dearer OTM calls
+    assert np.allclose(options.smile(0.2, m, 0.9, 0.3, skew_up=None), same)
+
+
+def test_summarise_takes_wing_from_call_smiles_only():
+    rows = [{"date": pd.Timestamp("2021-01-08"), "ticker": f"T{i}", "bucket": "stock", "atm_real": 0.2 + i / 100,
+             "base": 0.2 + i / 100, "skew": 0.5, "curv": 1.0, "side": "put"} for i in range(12)]
+    calls = [r | {"skew": 0.1, "curv": 2.0, "atm_real": 9.0, "side": "call"} for r in rows]
+    f = options.summarise(pd.DataFrame(rows + calls))["stock"]
+    assert (f["skew"], f["skew_up"], f["curv_up"], f["call_smiles"]) == (0.5, 0.1, 2.0, 12)
+    assert abs(f["premium"] - 1.0) < 1e-9  # call ATMs (9.0) don't touch the put-fitted ATM model
+    old = options.summarise(pd.DataFrame(rows).drop(columns="side"))["stock"]  # fit saved before calls
+    assert (old["skew_up"], old["curv_up"]) == (old["skew"], old["curv"])

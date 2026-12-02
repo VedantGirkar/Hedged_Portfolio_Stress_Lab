@@ -319,6 +319,14 @@ New strategy "Hedged: long-dated puts + call overwrite", added beside the others
 - Steps: (1) download calls (`uv run options.py --calls`, data/chains/calls/, every month, SPY + held names, all
   listed expiries) — done in code, user runs it; (2) fit a call smile (today calls reuse the put smile); (3) short-call
   legs in hedging.py; (4) strategy + dashboard; (5) walk-forward.
+- Step 1 done 2026-12-02: 1,722 call files, 82 months (Aug 2024 has no SPY day), 12 empty files are DoltHub gaps
+  or ATVI after delisting; one 10-name batch hit the 1,000-row cap and was refetched (batches are now 5 names).
+- Step 2 done 2026-12-02: call wing in the smile (above spot: skew_up / curv_up, medians of per-smile fits on calls
+  0.98–1.30; put side and ATM model unchanged). Fit: index skew_up 0.92 curv_up 6.7 (82 smiles), stock 0.43 / 3.6
+  (1,625). Median call price error, before -> after: SPY 103–107% −40% -> −2%, 107–115% −98% -> +31% (+0.7 vol pt);
+  stocks 103–107% +13% -> +9%, 107–115% +11% -> +13%, >115% −51% -> 0%. Stock calls stay ~4 vol pts off in
+  absolute terms: that is the ATM level (fitted on quarterly puts only), not the wing. Changes every strategy that
+  sells calls (collar variant, regime puts' collar, sandbox call legs); put-only strategies are unchanged.
 - Data limits: DoltHub from Jan 2020 only (2018–19 modelled), ~11 strikes per expiry, many names list monthly expiries
   only; no earnings dates; real stock calls are American (early assignment before ex-dividend), the pricer is European.
 

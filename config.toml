@@ -106,6 +106,8 @@ chains_start = "2020-01-01"  # DoltHub chains start here (checked 2026-11-26)
 stock_every = 3            # fetch held names' chains every 3rd month (Jan/Apr/Jul/Oct); SPY every month
 fit_moneyness = [0.75, 1.02]  # puts used for the fit and the error table; out of the money only (in-the-money American
                               # puts carry an early-exercise premium a European model can't match)
+fit_moneyness_call = [0.98, 1.30]  # calls for the call wing (skew_up / curv_up): just below spot so the ATM is
+                                   # interpolated, to far out of the money (DoltHub lists strikes to ~130%)
 dolt_pause_s = 0.5         # between DoltHub API calls
 
 [hedging]
