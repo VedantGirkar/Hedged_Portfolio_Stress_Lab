@@ -27,10 +27,7 @@ FULL_STRATEGIES = {"Hedged: fixed puts": {}, "Hedged: fixed puts + delta hedge":
                    "Hedged: fixed puts + gamma scalp": {"overlay": "gamma"}, "Hedged: regime puts": {"regime": True},
                    # cheaper insurance: a 6-month put held ~3 months; the same with a monthly 85% put sold against it
                    "Hedged: long-dated puts": {"base_legs": [[1, "put", 0.90, 6, 1.0]]},
-                   "Hedged: diagonal puts": {"base_legs": [[1, "put", 0.90, 6, 1.0], [-1, "put", 0.85, 1, 1.0]]},
-                   # long-dated puts, partly paid for by selling capped calls on the 7%+ holdings (PLAN.md)
-                   "Hedged: long-dated puts + call overwrite": {"base_legs": [[1, "put", 0.90, 6, 1.0]],
-                                                                "overwrite_ratio": 0.5}}
+                   "Hedged: diagonal puts": {"base_legs": [[1, "put", 0.90, 6, 1.0], [-1, "put", 0.85, 1, 1.0]]}}
 SANDBOX = "Hedged: sandbox"  # the Options Sandbox's saved legs (hedge override sandbox_legs); runs only when set
 ALL_STRATEGIES = FULL_STRATEGIES | {SANDBOX: {"use_sandbox": True}}
 
