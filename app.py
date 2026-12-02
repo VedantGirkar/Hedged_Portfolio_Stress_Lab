@@ -2676,13 +2676,24 @@ with tab_sand:
             go.Scatter(x=grid, y=at_exp, name=f"In {first_m} month{'s' if first_m > 1 else ''} (first expiry)",
                        line=dict(color=T["core"], width=2.6),
                        hovertemplate="$%{x:,.2f}  $%{y:,.0f}<extra>first expiry</extra>")])
+        if with_port:  # the options alone, so the insurance shows next to what it protects
+            fig.add_trace(go.Scatter(x=grid, y=sandbox.curves(priced, S0, rr, qq, grid, 0.0)[0],
+                                     name="Options only (first expiry)", line=dict(color=T["muted"], width=1.4, dash="dot"),
+                                     hovertemplate="$%{x:,.2f}  $%{y:,.0f}<extra>options only</extra>"))
+        if len(priced) > 1:  # each leg on its own, so the combined line reads as their sum
+            for i_ in priced.index:
+                nm = f"{'Buy' if priced.at[i_, 'side'] > 0 else 'Sell'} {priced.at[i_, 'kind']} {priced.at[i_, 'strike']:.0f}%"
+                fig.add_trace(go.Scatter(x=grid, y=sandbox.curves(priced.loc[[i_]], S0, rr, qq, grid, 0.0)[0], name=nm,
+                                         line=dict(width=1, dash="dot"), opacity=0.6,
+                                         hovertemplate="$%{x:,.2f}  $%{y:,.0f}<extra>" + nm + "</extra>"))
         fig.add_hline(y=0, line=dict(color=T["muted"], dash="dot", width=1))
         fig.add_vline(x=S0, line=dict(color=T["ink"], width=1), annotation_text="today",
-                      annotation_font_color=T["muted"])
-        for i_, l in priced.iterrows():
+                      annotation_position="bottom right", annotation_font_color=T["muted"])
+        for n_, (_, l) in enumerate(priced.iterrows()):  # top of the chart, away from today, stepped down per leg
             fig.add_vline(x=l["strike $"], line=dict(color=T["muted"], dash="dot", width=1),
                           annotation_text=f"{'Buy' if l['side'] > 0 else 'Sell'} {l['kind']} {l['strike']:.0f}%",
-                          annotation_font_color=T["muted"], annotation_position="top left" if i_ % 2 else "top right")
+                          annotation_font_color=T["muted"], annotation=dict(yshift=-18 * n_),
+                          annotation_position="top left" if l["strike $"] < S0 else "top right")
         fig.update_xaxes(tickprefix="$", title=f"{und} price")
         fig.update_yaxes(tickprefix="$", title="Profit / loss" + (" (stocks + options)" if with_port else ""))
         show(fig, 400)
