@@ -8,7 +8,7 @@ Puts only, model-priced with options.py (European Black-Scholes, fitted smile). 
     top-up    SPY 95/90 put spread on 50% of exposure when a portfolio trigger fires, expiry after next; not rolled
     stock     95/85 put spread on the full position for a holding with weight >= 7% and at-risk score >= 0.25,
               checked at each monthly rebalance
-Optional call overwrite (`overwrite_ratio` > 0; comparison variant "Call overwrite", on long-dated puts):
+Optional call overwrite (`overwrite_ratio` > 0; backtest.FULL_STRATEGIES "Hedged: long-dated puts + call overwrite"):
     overwrite  at each monthly rebalance, for every holding at >= overwrite_min_weight: sell the next-monthly call
               nearest overwrite_delta (~0.25) and buy one overwrite_cap (10%) higher (a call spread, so the short
               gamma and the loss in a rally are capped) on overwrite_ratio of the shares, whole contracts. The
@@ -23,8 +23,8 @@ do not refill it. Top-ups and stock spreads leave room for the next base roll, s
 Strikes and spots are traded prices (options.spot), not the dividend-adjusted closes the stock engine uses.
 
 Comparison variants (VARIANTS) change a few [hedging] settings: the old design, a collar (short calls fund the
-base puts), sector ETF puts, the base sized by delta or delta-gamma instead of notional, more sensitive
-triggers, and the call overwrite.
+base puts), sector ETF puts, the base sized by delta or delta-gamma instead of notional, and more sensitive
+triggers.
 
 Optional SPY overlay (`overlay`; backtest.FULL_STRATEGIES runs both as strategies of their own), traded at each
 close when it is more than its band (delta_band / gamma_band) of the stock value away from its target:
@@ -72,8 +72,6 @@ VARIANTS = {  # setting overrides on top of [hedging]; "Hedged: fixed puts" is t
     "Delta-gamma sizing": {"sizing": "delta_gamma"},
     "Sensitive triggers": {"triggers": {"port_3d": -0.03, "drawdown": -0.07, "vix": 25, "rv_ratio": 1.5,
                                         "cooldown": 3, "spy_dma": 200}},
-    # long-dated puts partly paid for by capped calls on the 7%+ holdings; rejected 2026-12-02 (PLAN.md)
-    "Call overwrite": {"base_legs": [[1, "put", 0.90, 6, 1.0]], "overwrite_ratio": 0.5},
 }
 REGIMES = {"down": {}, "sideways": {"collar_call": 1.05}, "up fear": {"collar_call": 1.05},
            "up calm": {"base_ratio": 0.5, "base_strikes": [0.90, 0.80]}}  # base-layer overrides per regime

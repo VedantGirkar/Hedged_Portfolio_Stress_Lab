@@ -969,7 +969,8 @@ with tab_perf:
     LINES[TRIG_V] = (T["up"], "solid", 1.8)
     LINES |= {"Hedged: fixed puts + delta hedge": (T["ink"], "solid", 1.6), "Hedged: fixed puts + gamma scalp": (T["ink"], "dash", 1.6),
               "Hedged: regime puts": (T["core"], "dash", 2.2), "Hedged: long-dated puts": (T["down"], "solid", 1.6),
-              "Hedged: diagonal puts": (T["down"], "dash", 1.6), backtest.SANDBOX: (T["up"], "dot", 2.4)}
+              "Hedged: diagonal puts": (T["down"], "dash", 1.6),
+              "Hedged: long-dated puts + call overwrite": (T["down"], "dot", 1.6), backtest.SANDBOX: (T["up"], "dot", 2.4)}
     LINES[FULL] = (T["core"], "solid", 2.8)  # the strategy this dashboard is about: drawn last, on top
     LINES = {k: v for k, v in LINES.items() if k in navs}  # the sandbox line only once its legs are saved
     cap, reserve = backtest.CAP["total"], backtest.CAP["reserve"]
@@ -2216,7 +2217,7 @@ with tab_hedge:
 STRESS_LINES = {"Hedged: fixed puts": (T["core"], "solid", 2.4), "Hedged: fixed puts + delta hedge": (T["ink"], "solid", 1.8),
                 "Hedged: fixed puts + gamma scalp": (T["ink"], "dash", 1.8), "Hedged: regime puts": (T["core"], "dash", 2.0),
                 "Hedged: long-dated puts": (T["down"], "solid", 1.6), "Hedged: diagonal puts": (T["down"], "dash", 1.6),
-                backtest.SANDBOX: (T["up"], "dot", 2.2),
+                "Hedged: long-dated puts + call overwrite": (T["down"], "dot", 1.6), backtest.SANDBOX: (T["up"], "dot", 2.2),
                 "SPY": (T["muted"], "dot", 1.2)}
 
 
