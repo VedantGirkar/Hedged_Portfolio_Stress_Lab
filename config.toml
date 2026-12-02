@@ -94,10 +94,13 @@ premium_index = 0.86
 power_index = 1.0
 skew_index = 0.9
 curv_index = 0.3
-premium_stock = 1.17        # stocks: ATM = premium × GARCH^power × VIX^vix_power (full 2020–26 put + call fit,
-power_stock = 0.70          # 2026-12-02); used until a walk-forward month has stock_min_smiles smiles
-vix_power_stock = 0.32
+premium_stock = 1.26        # stocks: ATM = premium × GARCH^power × VIX^vix_power + earnings term (full 2020–26
+power_stock = 0.70          # put + call fit, 2026-12-02); used until a walk-forward month has stock_min_smiles smiles
+vix_power_stock = 0.40
+jump_k_stock = 0.70         # earnings term: share of the name's past earnings moves (RMS) priced into its options
 stock_min_smiles = 300
+jump_seasons = 8            # past reporting seasons behind a name's earnings jump (needs 4)
+drift_months = 3            # stock ATM recalibrated to its median error over the last 3 months of real smiles
 skew_stock = 0.19
 curv_stock = 1.6
 tenor_alpha = 0.5          # skew flattening with expiry; re-picked 2026-11-29 on SPY 40–75 DTE puts with the VIX term structure on (0.3 before it)

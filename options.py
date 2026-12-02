@@ -7,7 +7,9 @@
 
 Black-Scholes, European, continuous dividend yield q. Implied vol model:
     index (SPY, ETFs): ATM = premium × base^power,  base = GARCH_SPY × clip(VIX / GARCH_SPY, 0.8, 2.0)
-    stocks:            ATM = premium × GARCH_i^power × VIX^vix_power  (fitted on stock put and call smiles)
+    stocks:            ATM = e^drift × √(diff² + p·jump_k·J²·365/days),  diff = premium × GARCH_i^power × VIX^vix_power
+                       (p = share of the reporting season in the option's life, J = the name's own past earnings
+                       jumps, drift = the fit's median error over its last 3 months of smiles; see summarise())
     IV(K) = ATM − skew_b·x + curv_b·x²,  x = ln(K/S) × (35 / days)^tenor_alpha
     above spot (x > 0) the call wing's own skew_up_b / curv_up_b (same IV for a put and a call at one strike)
 premium, power, skew and curv are fitted per bucket on real puts from DoltHub `post-no-preference/options`
@@ -209,14 +211,58 @@ def base_vol(ticker, d):
     return garch(ticker, d) * np.clip(vix(d) / garch("SPY", d), OPT["vix_clip"][0], OPT["vix_clip"][1])
 
 
-def model_atm(base, b, vix_level=1.0):
-    """premium × base^power × VIX^vix_power (vix_power 0 for the index). power < 1 for stocks: high-vol names'
-    options trade below their GARCH vol, low-vol names' above it (a single premium was ~5 vol pts off)."""
-    return b["premium"] * base ** b["power"] * vix_level ** b.get("vix_power", 0.0)
+def model_atm(base, b, vix_level=1.0, p=0.0, jump=0.0, days=35):
+    """e^drift × √(diff² + p·jump_k·jump²·365/days), diff = premium × base^power × VIX^vix_power. The index has
+    vix_power, jump_k and drift 0: premium × base^power. power < 1 for stocks: high-vol names' options trade below
+    their GARCH vol, low-vol names' above it. The jump term is the earnings move spread over the option's life."""
+    diff = b["premium"] * base ** b["power"] * vix_level ** b.get("vix_power", 0.0)
+    return np.exp(b.get("drift", 0.0)) * np.sqrt(diff ** 2 + p * b.get("jump_k", 0.0) * jump ** 2 * 365 / days)
 
 
-def atm_vol(ticker, d, fit=None):
-    return model_atm(base_vol(ticker, d), (fit or month_fit(d))[bucket(ticker)], vix(d))
+def season_share(d, days):
+    """Share of a reporting season (15th of Jan/Apr/Jul/Oct to the 15th of the next month, when most S&P names
+    report) that falls inside the option's life (d, d + days]: the chance its earnings date is in there.
+    shortcut: a calendar proxy, no earnings dates (no source); upgrade if one is found."""
+    end = d + pd.Timedelta(days=int(days))
+    best = 0.0
+    for y in (d.year, d.year + 1):
+        for m in (1, 4, 7, 10):
+            a, b = pd.Timestamp(y, m, 15), pd.Timestamp(y, m + 1, 15)
+            best = max(best, max(0, (min(end, b) - max(d, a)).days) / (b - a).days)
+    return min(best, 1.0)
+
+
+@lru_cache(maxsize=None)
+def season_jumps(ticker):
+    """Largest |daily return| in each finished reporting season, dated at the season's end: the earnings move."""
+    r = returns(ticker) / 100
+    out = {}
+    for y in range(r.index[0].year, r.index[-1].year + 1):
+        for m in (1, 4, 7, 10):
+            a, b = pd.Timestamp(y, m, 15), pd.Timestamp(y, m + 1, 15)
+            w = r[(r.index >= a) & (r.index < b)]
+            if len(w) > 15 and b <= r.index[-1]:
+                out[b] = w.abs().max()
+    return pd.Series(out, dtype=float)
+
+
+def earnings_jump(ticker, d):
+    """RMS of the name's last `jump_seasons` earnings moves known on d (needs 4; else NaN: no jump term)."""
+    x = season_jumps(ticker)
+    x = x[x.index <= d].iloc[-OPT["jump_seasons"]:]
+    return float(np.sqrt((x ** 2).mean())) if len(x) >= 4 else np.nan
+
+
+def atm_vol(ticker, d, fit=None, days=35):
+    """ATM vol at `days`. Stocks: term structure on the diffusion part only (the earnings term has its own 1/days)."""
+    b = (fit or month_fit(d))[bucket(ticker)]
+    tr = term(ticker, d, days)
+    if b.get("jump_k", 0.0) == 0.0:
+        return model_atm(base_vol(ticker, d), b, vix(d)) * tr
+    j = earnings_jump(ticker, d)
+    p = 0.0 if np.isnan(j) else season_share(d, days)
+    # observations() fit on base = GARCH × term, so the pricer feeds the same product
+    return model_atm(base_vol(ticker, d) * tr, b, vix(d), p, 0.0 if np.isnan(j) else j, days)
 
 
 def scaled_x(moneyness, days):
@@ -250,7 +296,7 @@ def _month_fit(year, month):
 
 
 def default_fit():
-    return {b: {k: OPT.get(f"{k}_{b}", 0.0) for k in ["premium", "power", "vix_power", "skew", "curv"]}
+    return {b: {k: OPT.get(f"{k}_{b}", 0.0) for k in ["premium", "power", "vix_power", "jump_k", "drift", "skew", "curv"]}
             for b in ["index", "stock"]}
 
 
@@ -260,7 +306,7 @@ def price(ticker, d, moneyness, days, kind="put", fit=None):
     fit = fit or month_fit(d)
     S, T = spot(ticker, d), days / 365
     b = fit[bucket(ticker)]
-    vol = smile(atm_vol(ticker, d, fit) * term(ticker, d, days), moneyness, b["skew"], b["curv"], days,
+    vol = smile(atm_vol(ticker, d, fit, days), moneyness, b["skew"], b["curv"], days,
                 b.get("skew_up"), b.get("curv_up"))
     r, q = rate(d), div_yield(ticker, d)
     out = {"spot": S, "strike": moneyness * S, "vol": vol, "price": bs(S, moneyness * S, T, r, q, vol, kind)}
@@ -399,8 +445,10 @@ def observations(df, kind="put"):
             continue
         ratio = np.clip(vix(d) / g_spy, OPT["vix_clip"][0], OPT["vix_clip"][1]) if bucket(t) == "index" else 1.0
         tr = term(t, d, int(g["dte"].iloc[0]))  # the pricer applies it too: the fit must see the same base
+        j = earnings_jump(t, d) if bucket(t) == "stock" else np.nan
+        p = season_share(d, int(g["dte"].iloc[0])) if not np.isnan(j) else 0.0
         rows.append(g.assign(ticker=t, bucket=bucket(t), spot=S, base=g_i * ratio * tr, vix_ratio=vix(d) / g_spy,
-                             vix=vix(d), r=r, q=q))
+                             vix=vix(d), p=p, jump=0.0 if np.isnan(j) else j, r=r, q=q))
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
 
@@ -418,7 +466,8 @@ def fit(obs):
         a, x = atm_real(g), scaled_x(g["moneyness"].to_numpy(), g["dte"].to_numpy())
         (neg_skew, curv), *_ = np.linalg.lstsq(np.column_stack([x, x * x]), g["vol"].to_numpy() - a, rcond=None)
         per.append({"date": d, "ticker": t, "bucket": g["bucket"].iloc[0], "atm_real": a, "base": g["base"].iloc[0],
-                    "vix": g["vix"].iloc[0] if "vix" in g else np.nan,
+                    "vix": g["vix"].iloc[0] if "vix" in g else np.nan, "dte": int(g["dte"].iloc[0]),
+                    "p": g["p"].iloc[0] if "p" in g else 0.0, "jump": g["jump"].iloc[0] if "jump" in g else 0.0,
                     "skew": float(-neg_skew), "curv": float(curv), "side": side})
     per = pd.DataFrame(per)
     return summarise(per), per
@@ -428,17 +477,19 @@ def summarise(per):
     """Per-smile fits -> per bucket: log ATM = log premium + power·log base (least squares over smiles; power 1
     and the median ratio if a bucket has under 10 smiles), skew and curv = medians. No smiles: config defaults.
     Put smiles set all of that; call smiles only skew_up / curv_up (medians, from 10 smiles; else the put side).
-    Stocks: log ATM = log premium + power·log GARCH + vix_power·log VIX on put AND call smiles (calls come monthly,
-    puts quarterly), from stock_min_smiles smiles (fewer: config defaults = the full 2020–26 fit; with only Jan–Feb
-    2020 the 3-term fit was 33 vol pts too cheap in March 2020)."""
+    Stocks, on put AND call smiles (calls come monthly, puts quarterly), from stock_min_smiles smiles (fewer:
+    config defaults = the full 2020–26 fit, drift 0; with only Jan–Feb 2020 the fit was 33 vol pts too cheap in
+    March 2020): (1) log ATM = log premium + power·log GARCH + vix_power·log VIX on smiles with little reporting
+    season (p < 0.2); (2) jump_k = median of (ATM² − diff²)·T / (p·J²) on smiles with p > 0.5; (3) drift = median
+    log(real ATM / model) over the last `drift_months` of smiles. Out of sample (expanding monthly fit, 2020–26):
+    median |error| 3.7 -> 3.1 vol pts, every year's bias within ±0.7 (2026: −6.2 -> −0.4, earnings months were
+    −3.4); checked 2026-12-02."""
     out = default_fit()
     side = per["side"] if "side" in per else pd.Series("put", index=per.index)  # fits saved before calls: puts
     calls, puts = per[side == "call"], per[side != "call"]
     st = per[(per["bucket"] == "stock")]
-    if "vix" in st and st["vix"].notna().all() and len(st) >= OPT["stock_min_smiles"]:
-        X = np.column_stack([np.ones(len(st)), np.log(st["base"]), np.log(st["vix"])])
-        (log_prem, power, vix_power), *_ = np.linalg.lstsq(X, np.log(st["atm_real"]), rcond=None)
-        out["stock"] |= {"premium": float(np.exp(log_prem)), "power": float(power), "vix_power": float(vix_power)}
+    if "jump" in st and st["vix"].notna().all() and len(st) >= OPT["stock_min_smiles"]:
+        out["stock"] |= stock_atm_fit(st)
     for b, g in puts.groupby("bucket"):
         if b == "stock":
             out[b] |= {"skew": float(g["skew"].median()), "curv": float(g["curv"].median()), "smiles": len(g)}
@@ -457,6 +508,20 @@ def summarise(per):
     return out
 
 
+def stock_atm_fit(st):
+    """Steps (1)–(3) of summarise() for the stock bucket: premium, power, vix_power, jump_k, drift."""
+    lo, hi = st[st["p"] < 0.2], st[(st["p"] > 0.5) & (st["jump"] > 0)]
+    X = np.column_stack([np.ones(len(lo)), np.log(lo["base"]), np.log(lo["vix"])])
+    (log_prem, power, vix_power), *_ = np.linalg.lstsq(X, np.log(lo["atm_real"]), rcond=None)
+    b = {"premium": float(np.exp(log_prem)), "power": float(power), "vix_power": float(vix_power), "drift": 0.0}
+    diff = model_atm(hi["base"], b, hi["vix"])
+    b["jump_k"] = float(np.median((hi["atm_real"] ** 2 - diff ** 2) * hi["dte"] / 365 / (hi["p"] * hi["jump"] ** 2)))
+    recent = st[st["date"] > st["date"].max() - pd.DateOffset(months=OPT["drift_months"])]
+    model = model_atm(recent["base"], b, recent["vix"], recent["p"], recent["jump"], recent["dte"])
+    b["drift"] = float(np.median(np.log(recent["atm_real"] / model)))
+    return b
+
+
 def load_fit(asof=None):
     """The fit saved by `uv run options.py` (config defaults if none). asof: only smiles on or before that date
     (walk-forward, no lookahead); before the first DoltHub chain (2018–19) that is all of them — there is
@@ -472,16 +537,22 @@ def load_fit(asof=None):
 def errors(obs, f):
     """Model vs real for each option: IV error in vol points, price error vs mid, inside the bid-ask or not."""
     o = obs.copy()
-    par = {k: o["bucket"].map({b: f[b].get(k, f[b][k.removesuffix("_up")]) for b in f})
-           for k in ["premium", "power", "vix_power", "skew", "curv", "skew_up", "curv_up"]}
-    o["model_vol"] = smile(model_atm(o["base"], par, o["vix"]), o["moneyness"], par["skew"], par["curv"], o["dte"],
-                           par["skew_up"], par["curv_up"])
+    par = {k: o["bucket"].map({b: f[b].get(k, f[b].get(k.removesuffix("_up"), 0.0)) for b in f})
+           for k in ["premium", "power", "vix_power", "jump_k", "drift", "skew", "curv", "skew_up", "curv_up"]}
+    atm = model_atm(o["base"], par, o["vix"], o["p"], o["jump"], o["dte"])
+    o["model_vol"] = smile(atm, o["moneyness"], par["skew"], par["curv"], o["dte"], par["skew_up"], par["curv_up"])
     args = (o["spot"], o["strike"], o["dte"] / 365, o["r"], o["q"], o["model_vol"])
     o["model"] = np.where(o.get("kind", "put") == "call", bs(*args, "call"), bs(*args))
     o["vol_err"] = o["model_vol"] - o["vol"]
     o["price_err"] = o["model"] / o["mid"] - 1
     o["inside"] = o["model"].between(o["bid"], o["ask"])
     return o
+
+
+def errors_asof(obs):
+    """errors() with each date priced by the fit the backtest had on it (month_fit: smiles before that month), so
+    out of sample. One fit for every date would apply today's recent-drift correction to 2020 as well."""
+    return pd.concat([errors(g, month_fit(d)) for d, g in obs.groupby("date")], ignore_index=True)
 
 
 def error_table(e, by):
@@ -519,7 +590,6 @@ def main():
     obs = observations(df)
     calls = chains("Call")
     obs_c = observations(calls, "call") if len(calls) else pd.DataFrame()
-    put_only = summarise(fit(obs)[1])  # for the before/after call table
     f, per = fit(pd.concat([obs, obs_c], ignore_index=True))
     per.to_parquet(FIT_PATH)
     print(f"\nChains: {df['date'].nunique()} days, {df['act_symbol'].nunique()} names, {len(obs)} puts used "
@@ -528,6 +598,7 @@ def main():
     for b in ["index", "stock"]:
         print(f"  {b:5}  premium {f[b]['premium']:.3f} [{OPT['premium_' + b]}]   power {f[b]['power']:.2f} "
               f"[{OPT['power_' + b]}]   vix_power {f[b].get('vix_power', 0):.2f} [{OPT.get('vix_power_' + b, 0)}]"
+              f"   jump_k {f[b].get('jump_k', 0):.2f}   drift {f[b].get('drift', 0):+.3f}"
               f"   skew {f[b]['skew']:.2f} [{OPT['skew_' + b]}]   curv {f[b]['curv']:.1f} "
               f"[{OPT['curv_' + b]}]   smiles {f[b].get('smiles', 0)}")
         print(f"         call wing: skew_up {f[b]['skew_up']:.2f}   curv_up {f[b]['curv_up']:.1f}   "
@@ -542,9 +613,10 @@ def main():
         print(f"  {m:.0%} strike {p['strike']:8.2f}  vol {p['vol']:.1%}  price {p['price']:6.2f}  delta {p['delta']:+.3f}"
               f"  gamma {p['gamma']:.4f}  vega/pt {p['vega'] / 100:.3f}  theta/day {p['theta'] / 365:+.3f}")
 
-    e = errors(obs, f)
+    e = errors_asof(obs)
     e["year"] = e["date"].dt.year
-    print("\nModel vs DoltHub, by year and bucket (medians; inside = share of model prices inside bid-ask):")
+    print("\nModel vs DoltHub, out of sample: each date priced with the fit the backtest had then (month_fit)")
+    print("By year and bucket (medians; inside = share of model prices inside bid-ask):")
     print(error_table(e, ["bucket", "year"]).round(3).to_string())
     print("\nBy moneyness:")
     print(error_table(e, ["bucket", moneyness_band(e["moneyness"])]).round(3).to_string())
@@ -552,12 +624,11 @@ def main():
     if len(obs_c):
         band = pd.cut(obs_c["moneyness"], [0, 1.0, 1.03, 1.07, 1.15, 9],
                       labels=["<100%", "100-103%", "103-107%", "107-115%", ">115%"])
-        for name, fit_ in [("put smile carried over (before the call wing)", put_only), ("call wing", f)]:
-            print(f"\nCalls, {name}:")
-            print(error_table(errors(obs_c, fit_), ["bucket", band]).round(3).to_string())
+        print("\nCalls, out of sample:")
+        print(error_table(errors_asof(obs_c), ["bucket", band]).round(3).to_string())
 
     # Out-of-tenor check: the fit only sees the expiry nearest 35 DTE; trigger top-ups buy ~50–60 DTE
-    lo = errors(observations(df[(df["act_symbol"] == "SPY") & df["dte"].between(40, 75)]), f)
+    lo = errors_asof(observations(df[(df["act_symbol"] == "SPY") & df["dte"].between(40, 75)]))
     print(f"\nSPY on 40–75 DTE expiries (not used in the fit; median {lo['dte'].median():.0f} days):")
     print(error_table(lo, [moneyness_band(lo["moneyness"])]).round(3).to_string())
 

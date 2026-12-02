@@ -337,6 +337,22 @@ New strategy "Hedged: long-dated puts + call overwrite", added beside the others
   107–115% +13% -> +2%. Known: stocks too cheap in 2026 (−9 vol pts on puts, −4 on calls; old model −7 / −1);
   stock put error tables look worse than before because the old model was fitted on exactly those 27 quarterly
   put dates. Reprices every strategy's single-stock put spreads; SPY unchanged.
+- 2026 check 2026-12-02: the −6 vol pt 2026 bias was (a) earnings: options spanning reporting season (Jan/Apr/Jul/Oct
+  decisions) priced ~4 pts dearer, and the model had no earnings term; puts were only sampled in those months, which
+  is why "puts" looked cheap; (b) single names trading above GARCH in 2026 (real/GARCH ATM 1.11 vs 1.02 in 2025;
+  MU, AMD, AVGO, NEM, PLTR). Fix: stock ATM = e^drift × √(diff² + p·jump_k·J²·365/days); p = share of the
+  reporting season (15th of Jan/Apr/Jul/Oct to 15th of next month) inside the option's life (calendar proxy, no
+  earnings dates); J = RMS of the name's largest daily move in each of its last 8 seasons (own history, causal);
+  drift = median log error of the fit over its last 3 months of smiles. Fit (2026-12-02): premium 1.26, power 0.70,
+  vix_power 0.40, jump_k 0.70, drift +0.105. Out of sample through load_fit(asof) month by month: median |error|
+  3.7 -> 3.2 vol pts; bias −0.03 overall, puts −0.1, calls 0.0, earnings months −0.3, other +0.2, VIX buckets
+  within ±0.3, every year within ±0.9 (2026 −6.2 -> +0.1); worst month −6. Report and Hedging tab now show
+  out-of-sample errors (options.errors_asof: each date priced with its month_fit), because one fit for every date
+  applies today's drift (+0.105) to 2020 too. Out-of-sample stock calls, median price error (|error|): 100–103%
+  −2% (14%), 103–107% −3% (23%), 107–115% −10% (40%); stock puts within ±2.4% in every moneyness band. SPY calls
+  out of sample are still −27% at 103–107%: the call wing needs 10 call smiles before it replaces the put side, so
+  2020's first months price SPY calls with the put smile. Rejected: a single market-wide jump
+  (2026 still −5.3), per-name level correction (name explains only 16%). Hedging tab now shows the saved fit.
 - Data limits: DoltHub from Jan 2020 only (2018–19 modelled), ~11 strikes per expiry, many names list monthly expiries
   only; no earnings dates; real stock calls are American (early assignment before ex-dividend), the pricer is European.
 
