@@ -50,6 +50,7 @@ def test_fit_recovers_known_smile():
                                    "vol": options.smile(options.model_atm(base, true), m, 0.9, 0.5, dte)})
                      for i, (base, dte) in enumerate([(b_, d_) for b_ in [0.1, 0.15, 0.2, 0.3] for d_ in [28, 35, 49]])])
     f, _ = options.fit(obs)
+    assert f["index"]["vix_power"] == 0.0  # fitted buckets keep every key the pricer reads
     for k, v in true.items():
         assert f["index"][k] == pytest.approx(v, rel=1e-6)
 
@@ -101,6 +102,18 @@ def test_summarise_takes_wing_from_call_smiles_only():
     calls = [r | {"skew": 0.1, "curv": 2.0, "atm_real": 9.0, "side": "call"} for r in rows]
     f = options.summarise(pd.DataFrame(rows + calls))["stock"]
     assert (f["skew"], f["skew_up"], f["curv_up"], f["call_smiles"]) == (0.5, 0.1, 2.0, 12)
-    assert abs(f["premium"] - 1.0) < 1e-9  # call ATMs (9.0) don't touch the put-fitted ATM model
     old = options.summarise(pd.DataFrame(rows).drop(columns="side"))["stock"]  # fit saved before calls
     assert (old["skew_up"], old["curv_up"]) == (old["skew"], old["curv"])
+
+
+def test_stock_atm_fit_recovers_garch_and_vix_powers(monkeypatch):
+    monkeypatch.setitem(options.OPT, "stock_min_smiles", 10)
+    g, v = np.meshgrid([0.15, 0.25, 0.4, 0.6], [0.12, 0.2, 0.35, 0.6])
+    per = pd.DataFrame({"date": pd.Timestamp("2022-01-14"), "ticker": "T", "bucket": "stock", "base": g.ravel(),
+                        "vix": v.ravel(), "skew": 0.2, "curv": 1.0, "side": "call"})
+    per["atm_real"] = 1.2 * per["base"] ** 0.7 * per["vix"] ** 0.3
+    f = options.summarise(per)
+    assert f["stock"]["premium"] == pytest.approx(1.2) and f["stock"]["power"] == pytest.approx(0.7)
+    assert f["stock"]["vix_power"] == pytest.approx(0.3) and f["index"]["vix_power"] == 0.0
+    monkeypatch.setitem(options.OPT, "stock_min_smiles", 300)  # too few smiles: config defaults
+    assert options.summarise(per)["stock"]["premium"] == options.OPT["premium_stock"]

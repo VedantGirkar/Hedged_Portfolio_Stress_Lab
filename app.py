@@ -1795,11 +1795,12 @@ with tab_hedge:
                     "per bucket on real DoltHub puts from 2020 on.</p>",
                     unsafe_allow_html=True)
         o = options.OPT
-        st.html("<table class='tbl'><tr><th>Bucket</th><th class='num'>Premium</th><th class='num'>Power</th><th class='num'>Skew</th>"
+        st.html("<table class='tbl'><tr><th>Bucket</th><th class='num'>Premium</th><th class='num'>Power</th><th class='num'>VIX power</th><th class='num'>Skew</th>"
                 "<th class='num'>Curvature</th><th class='num'>Smiles</th><th class='num'>Median |vol error|</th><th class='num'>Median |price error|</th>"
                 "<th class='num'>Inside bid-ask</th></tr>" + "".join(
                     f"<tr><td>{b}</td><td class='num'>{fit_[b]['premium']:.2f} <span class='muted'>({o['premium_' + b]})</span></td>"
                     f"<td class='num'>{fit_[b]['power']:.2f} <span class='muted'>({o['power_' + b]})</span></td>"
+                    f"<td class='num'>{fit_[b].get('vix_power', 0):.2f} <span class='muted'>({o.get('vix_power_' + b, 0)})</span></td>"
                     f"<td class='num'>{fit_[b]['skew']:.2f} <span class='muted'>({o['skew_' + b]})</span></td>"
                     f"<td class='num'>{fit_[b]['curv']:.1f} <span class='muted'>({o['curv_' + b]})</span></td>"
                     f"<td class='num'>{fit_[b].get('smiles', 0)}</td>"
@@ -1821,8 +1822,9 @@ with tab_hedge:
         fig = go.Figure([
             go.Scatter(x=g["moneyness"], y=g["vol"], mode="markers", name="Real (DoltHub)",
                        marker=dict(color=T["ink"], size=7), hovertemplate="%{x:.0%}  %{y:.1%}<extra>real</extra>"),
-            go.Scatter(x=grid, y=options.smile(options.model_atm(g["base"].iloc[0], fit_[bk]), grid, fit_[bk]["skew"],
-                                               fit_[bk]["curv"], g["dte"].iloc[0]),
+            go.Scatter(x=grid, y=options.smile(options.model_atm(g["base"].iloc[0], fit_[bk], g["vix"].iloc[0]), grid,
+                                               fit_[bk]["skew"], fit_[bk]["curv"], g["dte"].iloc[0],
+                                               fit_[bk].get("skew_up"), fit_[bk].get("curv_up")),
                        name="Model", line=dict(color=T["core"], width=2), hovertemplate="%{x:.0%}  %{y:.1%}<extra>model</extra>"),
         ])
         fig.update_xaxes(tickformat=".0%", title="Strike ÷ spot")

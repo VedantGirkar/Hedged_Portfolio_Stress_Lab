@@ -6,8 +6,8 @@
     uv run options.py --calls     # only download calls (SPY + held names, every month) into data/chains/calls/
 
 Black-Scholes, European, continuous dividend yield q. Implied vol model:
-    base = GARCH_i × clip(VIX / GARCH_SPY, 0.8, 2.0)
-    ATM  = premium_b × base^power_b                                    b = "index" (SPY) or "stock"
+    index (SPY, ETFs): ATM = premium × base^power,  base = GARCH_SPY × clip(VIX / GARCH_SPY, 0.8, 2.0)
+    stocks:            ATM = premium × GARCH_i^power × VIX^vix_power  (fitted on stock put and call smiles)
     IV(K) = ATM − skew_b·x + curv_b·x²,  x = ln(K/S) × (35 / days)^tenor_alpha
     above spot (x > 0) the call wing's own skew_up_b / curv_up_b (same IV for a put and a call at one strike)
 premium, power, skew and curv are fitted per bucket on real puts from DoltHub `post-no-preference/options`
@@ -201,18 +201,22 @@ def bucket(ticker):
 
 
 def base_vol(ticker, d):
-    """GARCH_i × clip(VIX / GARCH_SPY): the stock's own forecast, scaled to the market's fear level."""
+    """Index: GARCH × clip(VIX / GARCH_SPY), its forecast scaled to the market's fear level. Stocks: GARCH alone;
+    VIX enters model_atm with its own power (the clipped ratio under-reacted: stock ATMs −6 vol pts too cheap at
+    VIX > 25 and +1 too dear at VIX < 15; the VIX power leaves −0.7 / −0.6, out of sample, checked 2026-12-02)."""
+    if bucket(ticker) == "stock":
+        return garch(ticker, d)
     return garch(ticker, d) * np.clip(vix(d) / garch("SPY", d), OPT["vix_clip"][0], OPT["vix_clip"][1])
 
 
-def model_atm(base, b):
-    """premium × base^power. power < 1 for stocks: high-vol names' options trade below their GARCH vol, low-vol
-    names' above it (a single premium was ~5 vol pts off for stocks)."""
-    return b["premium"] * base ** b["power"]
+def model_atm(base, b, vix_level=1.0):
+    """premium × base^power × VIX^vix_power (vix_power 0 for the index). power < 1 for stocks: high-vol names'
+    options trade below their GARCH vol, low-vol names' above it (a single premium was ~5 vol pts off)."""
+    return b["premium"] * base ** b["power"] * vix_level ** b.get("vix_power", 0.0)
 
 
 def atm_vol(ticker, d, fit=None):
-    return model_atm(base_vol(ticker, d), (fit or month_fit(d))[bucket(ticker)])
+    return model_atm(base_vol(ticker, d), (fit or month_fit(d))[bucket(ticker)], vix(d))
 
 
 def scaled_x(moneyness, days):
@@ -246,7 +250,8 @@ def _month_fit(year, month):
 
 
 def default_fit():
-    return {b: {k: OPT[f"{k}_{b}"] for k in ["premium", "power", "skew", "curv"]} for b in ["index", "stock"]}
+    return {b: {k: OPT.get(f"{k}_{b}", 0.0) for k in ["premium", "power", "vix_power", "skew", "curv"]}
+            for b in ["index", "stock"]}
 
 
 def price(ticker, d, moneyness, days, kind="put", fit=None):
@@ -392,10 +397,10 @@ def observations(df, kind="put"):
                      kind=kind).dropna(subset=["vol"])
         if len(g) < 3:
             continue
-        ratio = np.clip(vix(d) / g_spy, OPT["vix_clip"][0], OPT["vix_clip"][1])
+        ratio = np.clip(vix(d) / g_spy, OPT["vix_clip"][0], OPT["vix_clip"][1]) if bucket(t) == "index" else 1.0
         tr = term(t, d, int(g["dte"].iloc[0]))  # the pricer applies it too: the fit must see the same base
         rows.append(g.assign(ticker=t, bucket=bucket(t), spot=S, base=g_i * ratio * tr, vix_ratio=vix(d) / g_spy,
-                             r=r, q=q))
+                             vix=vix(d), r=r, q=q))
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
 
@@ -413,6 +418,7 @@ def fit(obs):
         a, x = atm_real(g), scaled_x(g["moneyness"].to_numpy(), g["dte"].to_numpy())
         (neg_skew, curv), *_ = np.linalg.lstsq(np.column_stack([x, x * x]), g["vol"].to_numpy() - a, rcond=None)
         per.append({"date": d, "ticker": t, "bucket": g["bucket"].iloc[0], "atm_real": a, "base": g["base"].iloc[0],
+                    "vix": g["vix"].iloc[0] if "vix" in g else np.nan,
                     "skew": float(-neg_skew), "curv": float(curv), "side": side})
     per = pd.DataFrame(per)
     return summarise(per), per
@@ -421,16 +427,27 @@ def fit(obs):
 def summarise(per):
     """Per-smile fits -> per bucket: log ATM = log premium + power·log base (least squares over smiles; power 1
     and the median ratio if a bucket has under 10 smiles), skew and curv = medians. No smiles: config defaults.
-    Put smiles set all of that; call smiles only skew_up / curv_up (medians, from 10 smiles; else the put side)."""
+    Put smiles set all of that; call smiles only skew_up / curv_up (medians, from 10 smiles; else the put side).
+    Stocks: log ATM = log premium + power·log GARCH + vix_power·log VIX on put AND call smiles (calls come monthly,
+    puts quarterly), from stock_min_smiles smiles (fewer: config defaults = the full 2020–26 fit; with only Jan–Feb
+    2020 the 3-term fit was 33 vol pts too cheap in March 2020)."""
     out = default_fit()
     side = per["side"] if "side" in per else pd.Series("put", index=per.index)  # fits saved before calls: puts
-    calls, per = per[side == "call"], per[side != "call"]
-    for b, g in per.groupby("bucket"):
+    calls, puts = per[side == "call"], per[side != "call"]
+    st = per[(per["bucket"] == "stock")]
+    if "vix" in st and st["vix"].notna().all() and len(st) >= OPT["stock_min_smiles"]:
+        X = np.column_stack([np.ones(len(st)), np.log(st["base"]), np.log(st["vix"])])
+        (log_prem, power, vix_power), *_ = np.linalg.lstsq(X, np.log(st["atm_real"]), rcond=None)
+        out["stock"] |= {"premium": float(np.exp(log_prem)), "power": float(power), "vix_power": float(vix_power)}
+    for b, g in puts.groupby("bucket"):
+        if b == "stock":
+            out[b] |= {"skew": float(g["skew"].median()), "curv": float(g["curv"].median()), "smiles": len(g)}
+            continue
         if len(g) >= 10:
             power, log_prem = np.polyfit(np.log(g["base"]), np.log(g["atm_real"]), 1)
         else:
             power, log_prem = 1.0, np.log((g["atm_real"] / g["base"]).median())
-        out[b] = {"premium": float(np.exp(log_prem)), "power": float(power), "skew": float(g["skew"].median()),
+        out[b] |= {"premium": float(np.exp(log_prem)), "power": float(power), "skew": float(g["skew"].median()),
                   "curv": float(g["curv"].median()), "smiles": len(g)}
     for b in out:
         c = calls[calls["bucket"] == b]
@@ -456,8 +473,8 @@ def errors(obs, f):
     """Model vs real for each option: IV error in vol points, price error vs mid, inside the bid-ask or not."""
     o = obs.copy()
     par = {k: o["bucket"].map({b: f[b].get(k, f[b][k.removesuffix("_up")]) for b in f})
-           for k in ["premium", "power", "skew", "curv", "skew_up", "curv_up"]}
-    o["model_vol"] = smile(model_atm(o["base"], par), o["moneyness"], par["skew"], par["curv"], o["dte"],
+           for k in ["premium", "power", "vix_power", "skew", "curv", "skew_up", "curv_up"]}
+    o["model_vol"] = smile(model_atm(o["base"], par, o["vix"]), o["moneyness"], par["skew"], par["curv"], o["dte"],
                            par["skew_up"], par["curv_up"])
     args = (o["spot"], o["strike"], o["dte"] / 365, o["r"], o["q"], o["model_vol"])
     o["model"] = np.where(o.get("kind", "put") == "call", bs(*args, "call"), bs(*args))
@@ -510,7 +527,8 @@ def main():
     print("\nCalibration (config defaults in brackets):")
     for b in ["index", "stock"]:
         print(f"  {b:5}  premium {f[b]['premium']:.3f} [{OPT['premium_' + b]}]   power {f[b]['power']:.2f} "
-              f"[{OPT['power_' + b]}]   skew {f[b]['skew']:.2f} [{OPT['skew_' + b]}]   curv {f[b]['curv']:.1f} "
+              f"[{OPT['power_' + b]}]   vix_power {f[b].get('vix_power', 0):.2f} [{OPT.get('vix_power_' + b, 0)}]"
+              f"   skew {f[b]['skew']:.2f} [{OPT['skew_' + b]}]   curv {f[b]['curv']:.1f} "
               f"[{OPT['curv_' + b]}]   smiles {f[b].get('smiles', 0)}")
         print(f"         call wing: skew_up {f[b]['skew_up']:.2f}   curv_up {f[b]['curv_up']:.1f}   "
               f"call smiles {f[b]['call_smiles']}")

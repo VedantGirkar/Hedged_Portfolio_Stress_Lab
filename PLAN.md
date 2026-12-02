@@ -327,6 +327,16 @@ New strategy "Hedged: long-dated puts + call overwrite", added beside the others
   stocks 103–107% +13% -> +9%, 107–115% +11% -> +13%, >115% −51% -> 0%. Stock calls stay ~4 vol pts off in
   absolute terms: that is the ATM level (fitted on quarterly puts only), not the wing. Changes every strategy that
   sells calls (collar variant, regime puts' collar, sandbox call legs); put-only strategies are unchanged.
+- Stock ATM fix 2026-12-02 (before step 3): stock ATM = premium × GARCH^power × VIX^vix_power (1.175 / 0.70 / 0.32),
+  fitted on stock put AND call smiles (calls monthly, puts quarterly); the clipped VIX/GARCH_SPY ratio is now index
+  only. Below stock_min_smiles (300) a walk-forward month uses the config defaults (= full-sample fit). Chosen on
+  out-of-sample signed ATM error by VIX regime (expanding monthly fit), vol pts, model − real:
+  old +1.0 / +0.1 / −6.4 at VIX <15 / 15–25 / >25 -> new −0.6 / −1.0 / −0.7; median |error| 4.2 -> 3.7; worst
+  month −25 -> −14. Rejected: per-name correction (name explains 16% of the error, date 48%), beta × VIX + idio
+  (similar error, more code). Stock calls, median price error (all smiles, in-sample): 103–107% +9% -> +4%,
+  107–115% +13% -> +2%. Known: stocks too cheap in 2026 (−9 vol pts on puts, −4 on calls; old model −7 / −1);
+  stock put error tables look worse than before because the old model was fitted on exactly those 27 quarterly
+  put dates. Reprices every strategy's single-stock put spreads; SPY unchanged.
 - Data limits: DoltHub from Jan 2020 only (2018–19 modelled), ~11 strikes per expiry, many names list monthly expiries
   only; no earnings dates; real stock calls are American (early assignment before ex-dividend), the pricer is European.
 
