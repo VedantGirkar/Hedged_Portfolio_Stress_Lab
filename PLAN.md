@@ -403,6 +403,15 @@ New strategy "Hedged: long-dated puts + call overwrite", added beside the others
   P&L, so it is trigger-timing noise, not the calls. Not promoted. Budget note: max budget used reads 3.10%
   because credits that funded puts drop out of the rolling 12-month window while the puts stay in it; no single
   purchase exceeded the room it had.
+- Can stock choice, spreads or rallies be fixed? Checked on REAL quotes 2026-12-02 (no model): every held name each
+  month 2020–26, sell the ~105% call at the bid and buy the ~115% at the ask (expiry nearest 35 days), hold to
+  expiry. 1,549 stock trades: −71 bps of the stock price per trade at real fills, −35 bps even at mid (SE 7): the
+  calls were underpriced vs what they paid out, so cheaper execution cannot rescue it. Negative in every quartile
+  of GARCH vol, IV − RV, IV / RV, 3-month return, bid-ask, every VIX band and every year (2023 at mid: +12, the
+  only positive); 8 of 61 names positive (energy, GOOG). 110/120 spreads: −62 / −27 bps. SPY 105/115: +3 bps
+  (SE 9, n 79), 110/120: +0.3 (SE 2): zero within noise. Verdict: there is no call premium to harvest in these
+  names in 2020–26 (a strong bull market for single stocks); the premium worth selling is on SPY puts, the
+  side we buy. Call overwrite moved to hedging.VARIANTS ("Call overwrite"), off the dashboard strategy list.
 - Data limits: DoltHub from Jan 2020 only (2018–19 modelled), ~11 strikes per expiry, many names list monthly expiries
   only; no earnings dates; real stock calls are American (early assignment before ex-dividend), the pricer is European.
 
