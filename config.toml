@@ -94,8 +94,13 @@ premium_index = 0.86
 power_index = 1.0
 skew_index = 0.9
 curv_index = 0.3
-premium_stock = 0.65
-power_stock = 0.7
+premium_stock = 1.26        # stocks: ATM = premium × GARCH^power × VIX^vix_power + earnings term (full 2020–26
+power_stock = 0.70          # put + call fit, 2026-12-02); used until a walk-forward month has stock_min_smiles smiles
+vix_power_stock = 0.40
+jump_k_stock = 0.70         # earnings term: share of the name's past earnings moves (RMS) priced into its options
+stock_min_smiles = 300
+jump_seasons = 8            # past reporting seasons behind a name's earnings jump (needs 4)
+drift_months = 3            # stock ATM recalibrated to its median error over the last 3 months of real smiles
 skew_stock = 0.19
 curv_stock = 1.6
 tenor_alpha = 0.5          # skew flattening with expiry; re-picked 2026-11-29 on SPY 40–75 DTE puts with the VIX term structure on (0.3 before it)
@@ -106,6 +111,19 @@ chains_start = "2020-01-01"  # DoltHub chains start here (checked 2026-11-26)
 stock_every = 3            # fetch held names' chains every 3rd month (Jan/Apr/Jul/Oct); SPY every month
 fit_moneyness = [0.75, 1.02]  # puts used for the fit and the error table; out of the money only (in-the-money American
                               # puts carry an early-exercise premium a European model can't match)
+# Call wing (above spot) = skew_up + skew_up_vix·VIX, curv_up + curv_up_vix·VIX; starting values = the full 2020–26
+# call fit (2026-12-02), used until a walk-forward month has 10 call smiles
+skew_up_index = 0.50
+skew_up_vix_index = 2.13
+curv_up_index = 10.34
+curv_up_vix_index = -16.77
+skew_up_stock = 0.02
+skew_up_vix_stock = 2.13
+curv_up_stock = 4.39
+curv_up_vix_stock = -0.13
+wing_vix_clip = [0.10, 0.60]  # VIX range the wing was fitted on (12–57); beyond it the line is extrapolation
+fit_moneyness_call = [0.98, 1.30]  # calls for the call wing (skew_up / curv_up): just below spot so the ATM is
+                                   # interpolated, to far out of the money (DoltHub lists strikes to ~130%)
 dolt_pause_s = 0.5         # between DoltHub API calls
 
 [hedging]
@@ -146,6 +164,13 @@ base_legs = []             # custom base layer replacing the base put: [[sign, k
                            # e.g. [[1, "put", 0.9, 6, 1.0]] = a 6-month 90% put on 100% of exposure (hedging.py)
 roll_left = 91             # a custom leg is sold when its days left fall to this (or half its life, if shorter)
 sector_near = 0.0          # > 0: buy sector ETF stock_strikes spreads on sectors at or above this weight; 0 = off
+overwrite_ratio = 0.0       # > 0: sell call spreads on this share of each stock_min_weight+ holding's shares; 0 = off
+overwrite_min_weight = 0.07 # ... on holdings at or above this weight
+overwrite_delta = 0.25      # ... short call = next-monthly call with delta nearest this
+overwrite_cap = 0.10        # ... long call this far above the short strike (caps the rally loss and short gamma)
+overwrite_pin_days = 10     # ... bought back with this many days left or fewer when the stock is
+overwrite_pin_band = 0.02   # ... within this of the short strike (pin risk)
+overwrite_half_spread = 0.12  # ... bid-ask per side as a share of premium (DoltHub 103–115% stock calls: 23% of mid)
 stock_top = 0.0           # > 0: single-stock puts on this top share of 7%+ holdings by score (old design) instead
                            # of the absolute stock_min_score
 

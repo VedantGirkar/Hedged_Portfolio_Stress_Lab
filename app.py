@@ -349,8 +349,8 @@ def option_model(version):
     if df.empty:
         return None
     obs = options.observations(df)
-    f, per = options.fit(obs)
-    return f, per, options.errors(obs, f)
+    f = options.load_fit()  # the saved fit the pricer uses (puts + calls), not a refit on puts only
+    return f, pd.read_parquet(options.FIT_PATH), options.errors_asof(obs)
 
 
 banner = st.empty()  # always there, so the tabs below keep their place (and the open tab) when it fills
@@ -1451,8 +1451,8 @@ with tab_hedge:
                 for k, r in by_layer.iterrows()) + "</table>")
 
     LAYER_COLOR = {"base": T["core"], "top-up": T["down"], "stock": T["standby"], "sector": T["up"],
-                   "collar": T["muted"], "SPY overlay": T["ink"]}
-    LAYERS = ["base", "top-up", "stock", "sector", "collar"]
+                   "collar": T["muted"], "overwrite": T["muted"], "SPY overlay": T["ink"]}
+    LAYERS = ["base", "top-up", "stock", "sector", "collar", "overwrite"]
     in_sample = {k: v for k, v in stress.HISTORY.items() if pd.Timestamp(v[0]) >= navs.index[0]}
 
     # 2. hedge P&L by year or by market episode
@@ -1795,11 +1795,12 @@ with tab_hedge:
                     "per bucket on real DoltHub puts from 2020 on.</p>",
                     unsafe_allow_html=True)
         o = options.OPT
-        st.html("<table class='tbl'><tr><th>Bucket</th><th class='num'>Premium</th><th class='num'>Power</th><th class='num'>Skew</th>"
+        st.html("<table class='tbl'><tr><th>Bucket</th><th class='num'>Premium</th><th class='num'>Power</th><th class='num'>VIX power</th><th class='num'>Skew</th>"
                 "<th class='num'>Curvature</th><th class='num'>Smiles</th><th class='num'>Median |vol error|</th><th class='num'>Median |price error|</th>"
                 "<th class='num'>Inside bid-ask</th></tr>" + "".join(
                     f"<tr><td>{b}</td><td class='num'>{fit_[b]['premium']:.2f} <span class='muted'>({o['premium_' + b]})</span></td>"
                     f"<td class='num'>{fit_[b]['power']:.2f} <span class='muted'>({o['power_' + b]})</span></td>"
+                    f"<td class='num'>{fit_[b].get('vix_power', 0):.2f} <span class='muted'>({o.get('vix_power_' + b, 0)})</span></td>"
                     f"<td class='num'>{fit_[b]['skew']:.2f} <span class='muted'>({o['skew_' + b]})</span></td>"
                     f"<td class='num'>{fit_[b]['curv']:.1f} <span class='muted'>({o['curv_' + b]})</span></td>"
                     f"<td class='num'>{fit_[b].get('smiles', 0)}</td>"
@@ -1807,7 +1808,7 @@ with tab_hedge:
                     f"<td class='num'>{g['price_err'].abs().median():.0%}</td><td class='num'>{g['inside'].mean():.0%}</td></tr>"
                     for b, g in err.groupby("bucket")) + "</table>")
         st.html("<p class='note'>Config starting values in brackets. Errors compare each put on the expiry nearest "
-                "35 days with its DoltHub mid price. They use the fit from all dates, so this is an in-sample check.</p>")
+                "35 days with its DoltHub mid price. Each date is priced with the fit the backtest had on that date (only earlier smiles), so this is an out-of-sample check.</p>")
 
         st.markdown("<h2>Volatility smile on one day</h2>", unsafe_allow_html=True)
         a, b = st.columns([1, 2])
@@ -1818,11 +1819,14 @@ with tab_hedge:
         g = err[(err["ticker"] == t) & (err["date"] == d)].sort_values("moneyness")
         grid = np.linspace(g["moneyness"].min(), g["moneyness"].max(), 60)
         bk = options.bucket(t)
+        fd = options.month_fit(pd.Timestamp(d))[bk]  # the fit the backtest had on that date, as in the error table
         fig = go.Figure([
             go.Scatter(x=g["moneyness"], y=g["vol"], mode="markers", name="Real (DoltHub)",
                        marker=dict(color=T["ink"], size=7), hovertemplate="%{x:.0%}  %{y:.1%}<extra>real</extra>"),
-            go.Scatter(x=grid, y=options.smile(options.model_atm(g["base"].iloc[0], fit_[bk]), grid, fit_[bk]["skew"],
-                                               fit_[bk]["curv"], g["dte"].iloc[0]),
+            go.Scatter(x=grid, y=options.smile(options.model_atm(g["base"].iloc[0], fd, g["vix"].iloc[0], g["p"].iloc[0],
+                                                                 g["jump"].iloc[0], g["dte"].iloc[0]), grid,
+                                               fd["skew"], fd["curv"], g["dte"].iloc[0],
+                                               *options.wing(fd, g["vix"].iloc[0])),
                        name="Model", line=dict(color=T["core"], width=2), hovertemplate="%{x:.0%}  %{y:.1%}<extra>model</extra>"),
         ])
         fig.update_xaxes(tickformat=".0%", title="Strike ÷ spot")

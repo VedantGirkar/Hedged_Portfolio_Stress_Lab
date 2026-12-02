@@ -307,6 +307,114 @@ One project, built in layers. Every phase **uses the output of the phase before 
 
 Phase 6 only needs Phase 1, so it can be built alongside 4–5 if wanted; it joins the main line in Phase 7.
 
+### Next: stock call overwrite (branch `stock-call-overwrite`, planned 2026-12-01)
+New strategy "Hedged: long-dated puts + call overwrite", added beside the others; promote only if it wins walk-forward.
+- Base unchanged (long-dated SPY puts). On each 2nd-Friday rebalance, for every holding at ≥ 7% weight: sell ~1-month
+  ~0.25-delta calls on 50% of its shares (whole contracts), buy a cap call ~10% above the short strike (call spread =
+  the gamma hedge). Credit goes to the hedge reserve and counts against the 3% budget as a net cost.
+- Pin rule: buy the spread back if spot is within 2% of the short strike with ≤ 10 days left. Rally through the strike:
+  close at the next roll, no roll up-and-out. A trim below the covered shares buys the extra calls back the same day.
+- Report: net credit / yr, payout on the calls, short gamma in the last 10 days, CAGR / Sharpe / max DD / hedge P&L vs
+  long-dated puts. Pass bar (re-based 2026-12-02 on the new pricer): hedge P&L better than −1.09 %/yr and CAGR
+  ≥ 14.14 % with max DD no worse than −21.3 %. Because of trigger-timing noise (below), also require it to win the
+  walk-forward, not just the 2018 single run.
+- Steps: (1) download calls (`uv run options.py --calls`, data/chains/calls/, every month, SPY + held names, all
+  listed expiries) — done in code, user runs it; (2) fit a call smile (today calls reuse the put smile); (3) short-call
+  legs in hedging.py; (4) strategy + dashboard; (5) walk-forward.
+- Step 1 done 2026-12-02: 1,722 call files, 82 months (Aug 2024 has no SPY day), 12 empty files are DoltHub gaps
+  or ATVI after delisting; one 10-name batch hit the 1,000-row cap and was refetched (batches are now 5 names).
+- Step 2 done 2026-12-02: call wing in the smile (above spot: skew_up / curv_up, medians of per-smile fits on calls
+  0.98–1.30; put side and ATM model unchanged). Fit: index skew_up 0.92 curv_up 6.7 (82 smiles), stock 0.43 / 3.6
+  (1,625). Median call price error, before -> after: SPY 103–107% −40% -> −2%, 107–115% −98% -> +31% (+0.7 vol pt);
+  stocks 103–107% +13% -> +9%, 107–115% +11% -> +13%, >115% −51% -> 0%. Stock calls stay ~4 vol pts off in
+  absolute terms: that is the ATM level (fitted on quarterly puts only), not the wing. Changes every strategy that
+  sells calls (collar variant, regime puts' collar, sandbox call legs); put-only strategies are unchanged.
+- Stock ATM fix 2026-12-02 (before step 3): stock ATM = premium × GARCH^power × VIX^vix_power (1.175 / 0.70 / 0.32),
+  fitted on stock put AND call smiles (calls monthly, puts quarterly); the clipped VIX/GARCH_SPY ratio is now index
+  only. Below stock_min_smiles (300) a walk-forward month uses the config defaults (= full-sample fit). Chosen on
+  out-of-sample signed ATM error by VIX regime (expanding monthly fit), vol pts, model − real:
+  old +1.0 / +0.1 / −6.4 at VIX <15 / 15–25 / >25 -> new −0.6 / −1.0 / −0.7; median |error| 4.2 -> 3.7; worst
+  month −25 -> −14. Rejected: per-name correction (name explains 16% of the error, date 48%), beta × VIX + idio
+  (similar error, more code). Stock calls, median price error (all smiles, in-sample): 103–107% +9% -> +4%,
+  107–115% +13% -> +2%. Known: stocks too cheap in 2026 (−9 vol pts on puts, −4 on calls; old model −7 / −1);
+  stock put error tables look worse than before because the old model was fitted on exactly those 27 quarterly
+  put dates. Reprices every strategy's single-stock put spreads; SPY unchanged.
+- 2026 check 2026-12-02: the −6 vol pt 2026 bias was (a) earnings: options spanning reporting season (Jan/Apr/Jul/Oct
+  decisions) priced ~4 pts dearer, and the model had no earnings term; puts were only sampled in those months, which
+  is why "puts" looked cheap; (b) single names trading above GARCH in 2026 (real/GARCH ATM 1.11 vs 1.02 in 2025;
+  MU, AMD, AVGO, NEM, PLTR). Fix: stock ATM = e^drift × √(diff² + p·jump_k·J²·365/days); p = share of the
+  reporting season (15th of Jan/Apr/Jul/Oct to 15th of next month) inside the option's life (calendar proxy, no
+  earnings dates); J = RMS of the name's largest daily move in each of its last 8 seasons (own history, causal);
+  drift = median log error of the fit over its last 3 months of smiles. Fit (2026-12-02): premium 1.26, power 0.70,
+  vix_power 0.40, jump_k 0.70, drift +0.105. Out of sample through load_fit(asof) month by month: median |error|
+  3.7 -> 3.2 vol pts; bias −0.03 overall, puts −0.1, calls 0.0, earnings months −0.3, other +0.2, VIX buckets
+  within ±0.3, every year within ±0.9 (2026 −6.2 -> +0.1); worst month −6. Report and Hedging tab now show
+  out-of-sample errors (options.errors_asof: each date priced with its month_fit), because one fit for every date
+  applies today's drift (+0.105) to 2020 too. Out-of-sample stock calls, median price error (|error|): 100–103%
+  −2% (14%), 103–107% −3% (23%), 107–115% −10% (40%); stock puts within ±2.4% in every moneyness band. SPY calls
+  out of sample are still −27% at 103–107%: the call wing needs 10 call smiles before it replaces the put side, so
+  2020's first months price SPY calls with the put smile. Rejected: a single market-wide jump
+  (2026 still −5.3), per-name level correction (name explains only 16%). Hedging tab now shows the saved fit.
+- SPY call wing fix 2026-12-02: the wing is now linear in VIX (skew_up, curv_up = a + b·VIX, VIX clipped to
+  wing_vix_clip 10–60%, least squares over call smiles from 10; fewer: config defaults = full 2020–26 fit). Why:
+  SPY's real wing at 105% / 110% correlates −0.70 / −0.82 with VIX (OTM calls cheapen vs ATM in fear), and before
+  10 call smiles the put side was used (SPY calls −89%). Out of sample, median price error (|error|):
+  SPY 103–107% −26.5% -> −3.5% (28%), 107–115% −58% -> −15% (45%), vol error < 0.5 pt in every band;
+  stocks 103–107% −3% -> +1% (23%), 107–115% −10% -> +9% (39%), >115% −23% -> +40% (pennies; not traded).
+  Alternatives tested on SPY: trailing 3/6/12-month medians (−15 to −18%).
+- Backtests rerun 2026-12-02, old pricer (main) vs new (this branch), same data, 2018 start:
+  | Strategy | CAGR | Max DD | Hedge P&L/yr |
+  | Hedged: fixed puts | 13.81 -> 13.83 | −20.20 -> −20.81 | −1.61 -> −1.60 |
+  | + delta hedge | 12.16 -> 12.14 | −19.31 -> −19.13 | −3.38 -> −3.38 |
+  | + gamma scalp | 13.24 -> 13.16 | −24.37 -> −24.26 | −1.87 -> −1.85 |
+  | regime puts | 13.91 -> 13.91 | −22.67 -> −22.95 | −1.87 -> −1.69 |
+  | long-dated puts | 15.07 -> 14.14 | −19.81 -> −21.33 | −0.84 -> −1.09 |
+  | diagonal puts | 13.54 -> 14.31 | −27.48 -> −28.12 | −1.63 -> −0.92 |
+  | Collar (comparison) | 12.2 -> 12.1 | −19.6 -> −19.7 | −3.4 -> −3.0 |
+  Unhedged strategies unchanged. Long-dated puts: the whole −0.9 pt CAGR comes from the call wing pricing its
+  in-the-money 6-month puts (after a >10% fall) 2–4% lower; with the wing off it is 15.04%. Against 590 real ITM SPY
+  put quotes both are 2–5% too cheap (American early exercise), the wing slightly less so (−3.9% vs −5.5% at
+  102–105%), same at VIX > 30 (−1.2% vs −1.3%): the new price is the better one. Mechanism: the lower marks fired
+  the 3-day −5% trigger on 2020-03-09 instead of 03-12, then de-risk / re-entry days differ (Mar 2020, Aug–Oct
+  2022) and the NAV gap compounds to −6.7% by 2026. So single-run CAGRs carry ~±1 pt of trigger-timing noise;
+  rank strategies on the walk-forward.
+- Walk-forward and stress rerun by the user on the new pricer 2026-12-02 (the grid is the fixed-puts strategy; long-
+  dated puts are not in it). Out of sample 2021–Nov 2026: CAGR 15.35% -> 16.46%, Sharpe 0.89 -> 0.99, max DD
+  −15.2% -> −16.0%, Calmar 1.03; hindsight best 17.05% -> 17.11%; config defaults 15.65%; SPY 13.18%. Picks: risk
+  parity, 126d, DD −10%, puts 100% every year; base strike 90% for 2021–22, 95% from 2023 (one 0.10% switch
+  cost). Sensitivity is flat except the optimiser (risk parity 0.66 Calmar vs HRP 0.56). Stress presets: hedged
+  beats unhedged on max drawdown in 82% of 22 runs (was 17 of 22, 77%).
+- Step 3 done 2026-12-02: hedging.py layer "overwrite" ([hedging] overwrite_*; off by default) and strategy
+  "Hedged: long-dated puts + call overwrite" (overwrite_ratio 0.5). Short call = next-monthly call nearest 0.25
+  delta (median strike 105%), cap call 10% above; buy-back at the roll, on pin risk (≤10 days, within 2% of the
+  short strike) and when a trim leaves fewer shares than covered; skipped when bid-ask eats the credit. Bid-ask
+  12% of premium per side (overwrite_half_spread), not the book's 3%: the overwritten names' real 102–110% calls
+  have a median half-spread of 15.4% (PEP 29%, JNJ 21%, WMT 12%; all names 7.7%), so 12% is generous.
+  Result (2018 start, single run; long-dated puts = 14.14% / 0.796 / −21.33% / −1.09%):
+  | Variant | CAGR | Sharpe | Max DD | Hedge P&L/yr | Overwrite credit / buyback / net per yr |
+  | 0.25 delta, pin rule (as built) | 14.06% | 0.801 | −20.97% | −1.89% | 0.98 / 1.47 / −0.50% |
+  | 0.25 delta, no pin buyback | 13.46% | 0.769 | −20.87% | −2.10% | 0.98 / 1.62 / −0.66% |
+  | 0.15 delta | 15.04% | 0.855 | −20.95% | −0.94% | 0.75 / 0.79 / −0.05% |
+  | 0.15 delta, no pin | 14.84% | 0.841 | −20.93% | −1.04% | 0.75 / 0.76 / −0.02% |
+  | 0.15 delta, no pin, 25% of shares | 14.45% | 0.815 | −21.05% | −1.15% | 0.32 / 0.32 / 0.00% |
+  Verdict: the overwrite layer itself never makes money (best −0.02%/yr): premium in ≈ rally payouts + bid-ask.
+  Risk parity's 7%+ names are low-vol defensives (WMT, T, PEP, PM, BRK.B, AEP, JNJ) with thin premiums and wide
+  spreads; 2024–26 rallies (WMT) cost −$32k / −$18k / −$27k. The 0.15-delta run's higher CAGR comes with ~0 layer
+  P&L, so it is trigger-timing noise, not the calls. Not promoted. Budget note: max budget used reads 3.10%
+  because credits that funded puts drop out of the rolling 12-month window while the puts stay in it; no single
+  purchase exceeded the room it had.
+- Can stock choice, spreads or rallies be fixed? Checked on REAL quotes 2026-12-02 (no model): every held name each
+  month 2020–26, sell the ~105% call at the bid and buy the ~115% at the ask (expiry nearest 35 days), hold to
+  expiry. 1,549 stock trades: −71 bps of the stock price per trade at real fills, −35 bps even at mid (SE 7): the
+  calls were underpriced vs what they paid out, so cheaper execution cannot rescue it. Negative in every quartile
+  of GARCH vol, IV − RV, IV / RV, 3-month return, bid-ask, every VIX band and every year (2023 at mid: +12, the
+  only positive); 8 of 61 names positive (energy, GOOG). 110/120 spreads: −62 / −27 bps. SPY 105/115: +3 bps
+  (SE 9, n 79), 110/120: +0.3 (SE 2): zero within noise. Verdict: there is no call premium to harvest in these
+  names in 2020–26 (a strong bull market for single stocks); the premium worth selling is on SPY puts, the
+  side we buy. Call overwrite moved to hedging.VARIANTS ("Call overwrite"), off the dashboard strategy list.
+- Data limits: DoltHub from Jan 2020 only (2018–19 modelled), ~11 strikes per expiry, many names list monthly expiries
+  only; no earnings dates; real stock calls are American (early assignment before ex-dividend), the pricer is European.
+
 ## 14. Pitfalls checklist
 
 - Survivorship → point-in-time membership; log missing delisted prices.

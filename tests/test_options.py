@@ -50,6 +50,10 @@ def test_fit_recovers_known_smile():
                                    "vol": options.smile(options.model_atm(base, true), m, 0.9, 0.5, dte)})
                      for i, (base, dte) in enumerate([(b_, d_) for b_ in [0.1, 0.15, 0.2, 0.3] for d_ in [28, 35, 49]])])
     f, _ = options.fit(obs)
+    assert f["index"]["vix_power"] == f["index"]["drift"] == 0.0  # fitted buckets keep every key the pricer reads
+    obs = obs.assign(spot=100.0, strike=obs["moneyness"] * 100, r=0.04, q=0.0, mid=1.0, bid=0.9, ask=1.1, vix=0.2,
+                     p=0.0, jump=0.0)
+    assert options.errors(obs, f)["model_vol"].notna().all()  # the report path runs on a real fit
     for k, v in true.items():
         assert f["index"][k] == pytest.approx(v, rel=1e-6)
 
@@ -74,3 +78,61 @@ def test_term_structure_from_vix_curve(monkeypatch):
     monkeypatch.setattr(options, "term_curve", lambda: curve)
     assert options.term("SPY", d, 35) == pytest.approx(1.0)
     assert options.term("SPY", d, 182) == pytest.approx(0.18 / options.curve_vol(v, 35))
+
+
+def test_calls_cached_apart_from_puts(tmp_path, monkeypatch):
+    monkeypatch.setattr(options, "CHAINS", tmp_path)
+    d = pd.Timestamp("2021-01-08")
+    path = options.chain_path(d, "AAPL", "Call")
+    assert path.parent == tmp_path / "calls"
+    path.parent.mkdir()
+    pd.DataFrame({"date": ["2021-01-08"], "act_symbol": ["AAPL"], "expiration": ["2021-02-19"], "strike": [140.0],
+                  "bid": [1.0], "ask": [1.2], "vol": [0.3]}).to_parquet(path)
+    assert options.chains().empty  # the put fit never reads calls
+
+
+def test_call_wing_only_moves_strikes_above_spot():
+    m = np.array([0.9, 1.0, 1.1])
+    same = options.smile(0.2, m, 0.9, 0.3)
+    wing = options.smile(0.2, m, 0.9, 0.3, skew_up=0.2, curv_up=1.0)
+    assert np.allclose(wing[:2], same[:2]) and wing[2] > same[2]  # flatter call skew: dearer OTM calls
+    assert np.allclose(options.smile(0.2, m, 0.9, 0.3, skew_up=None), same)
+
+
+def test_summarise_fits_wing_linear_in_vix_from_call_smiles_only():
+    rows = [{"date": pd.Timestamp("2021-01-08"), "ticker": f"T{i}", "bucket": "stock", "atm_real": 0.2 + i / 100,
+             "base": 0.2 + i / 100, "vix": 0.12 + i / 50, "skew": 0.5, "curv": 1.0, "side": "put"} for i in range(12)]
+    calls = [r | {"skew": 0.1 + r["vix"], "curv": 2.0, "side": "call"} for r in rows]
+    f = options.summarise(pd.DataFrame(rows + calls))["stock"]
+    assert (f["skew"], f["curv"], f["call_smiles"]) == (0.5, 1.0, 12)  # put side from puts only
+    assert f["skew_up"] == pytest.approx(0.1) and f["skew_up_vix"] == pytest.approx(1.0)
+    assert f["curv_up"] == pytest.approx(2.0) and f["curv_up_vix"] == pytest.approx(0, abs=1e-9)
+    assert options.wing(f, 0.2) == pytest.approx((0.3, 2.0))
+    assert options.wing(f, 0.9) == options.wing(f, options.OPT["wing_vix_clip"][1])  # no extrapolation past the clip
+    few = options.summarise(pd.DataFrame(rows + calls[:5]))["stock"]  # under 10 call smiles: config defaults
+    assert few["skew_up"] == options.OPT["skew_up_stock"] and few["curv_up_vix"] == options.OPT["curv_up_vix_stock"]
+
+def test_stock_atm_fit_recovers_powers_earnings_jump_and_drift(monkeypatch):
+    monkeypatch.setitem(options.OPT, "stock_min_smiles", 10)
+    g, v = np.meshgrid([0.15, 0.25, 0.4, 0.6], [0.12, 0.2, 0.35, 0.6])
+    lo = pd.DataFrame({"base": g.ravel(), "vix": v.ravel(), "p": 0.0, "jump": 0.05})
+    hi = lo.assign(p=0.9, jump=np.tile([0.04, 0.06, 0.08, 0.1], 4))
+    per = pd.concat([lo, hi]).assign(date=pd.Timestamp("2022-01-14"), ticker="T", bucket="stock", dte=35,
+                                     skew=0.2, curv=1.0, side="call")
+    true = {"premium": 1.2, "power": 0.7, "vix_power": 0.3, "jump_k": 0.8}
+    per["atm_real"] = options.model_atm(per["base"], true, per["vix"], per["p"], per["jump"], per["dte"])
+    f = options.summarise(per)["stock"]
+    for k, v_ in true.items():
+        assert f[k] == pytest.approx(v_)
+    assert f["drift"] == pytest.approx(0, abs=1e-9)
+    assert options.summarise(per)["index"]["jump_k"] == 0.0
+    monkeypatch.setitem(options.OPT, "stock_min_smiles", 300)  # too few smiles: config defaults
+    assert options.summarise(per)["stock"]["premium"] == options.OPT["premium_stock"]
+
+
+def test_season_share_and_model_atm_without_jump_is_unchanged():
+    assert options.season_share(pd.Timestamp("2024-01-12"), 35) == pytest.approx(31 / 31)
+    assert options.season_share(pd.Timestamp("2024-03-08"), 35) == 0.0
+    assert options.season_share(pd.Timestamp("2024-02-09"), 35) == pytest.approx(6 / 31)
+    b = {"premium": 0.8, "power": 1.0}
+    assert options.model_atm(0.2, b, 0.3, 0.9, 0.1, 35) == pytest.approx(0.16)  # index: no jump, no drift
