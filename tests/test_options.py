@@ -99,15 +99,18 @@ def test_call_wing_only_moves_strikes_above_spot():
     assert np.allclose(options.smile(0.2, m, 0.9, 0.3, skew_up=None), same)
 
 
-def test_summarise_takes_wing_from_call_smiles_only():
+def test_summarise_fits_wing_linear_in_vix_from_call_smiles_only():
     rows = [{"date": pd.Timestamp("2021-01-08"), "ticker": f"T{i}", "bucket": "stock", "atm_real": 0.2 + i / 100,
-             "base": 0.2 + i / 100, "skew": 0.5, "curv": 1.0, "side": "put"} for i in range(12)]
-    calls = [r | {"skew": 0.1, "curv": 2.0, "atm_real": 9.0, "side": "call"} for r in rows]
+             "base": 0.2 + i / 100, "vix": 0.12 + i / 50, "skew": 0.5, "curv": 1.0, "side": "put"} for i in range(12)]
+    calls = [r | {"skew": 0.1 + r["vix"], "curv": 2.0, "side": "call"} for r in rows]
     f = options.summarise(pd.DataFrame(rows + calls))["stock"]
-    assert (f["skew"], f["skew_up"], f["curv_up"], f["call_smiles"]) == (0.5, 0.1, 2.0, 12)
-    old = options.summarise(pd.DataFrame(rows).drop(columns="side"))["stock"]  # fit saved before calls
-    assert (old["skew_up"], old["curv_up"]) == (old["skew"], old["curv"])
-
+    assert (f["skew"], f["curv"], f["call_smiles"]) == (0.5, 1.0, 12)  # put side from puts only
+    assert f["skew_up"] == pytest.approx(0.1) and f["skew_up_vix"] == pytest.approx(1.0)
+    assert f["curv_up"] == pytest.approx(2.0) and f["curv_up_vix"] == pytest.approx(0, abs=1e-9)
+    assert options.wing(f, 0.2) == pytest.approx((0.3, 2.0))
+    assert options.wing(f, 0.9) == options.wing(f, options.OPT["wing_vix_clip"][1])  # no extrapolation past the clip
+    few = options.summarise(pd.DataFrame(rows + calls[:5]))["stock"]  # under 10 call smiles: config defaults
+    assert few["skew_up"] == options.OPT["skew_up_stock"] and few["curv_up_vix"] == options.OPT["curv_up_vix_stock"]
 
 def test_stock_atm_fit_recovers_powers_earnings_jump_and_drift(monkeypatch):
     monkeypatch.setitem(options.OPT, "stock_min_smiles", 10)

@@ -11,7 +11,8 @@ Black-Scholes, European, continuous dividend yield q. Implied vol model:
                        (p = share of the reporting season in the option's life, J = the name's own past earnings
                        jumps, drift = the fit's median error over its last 3 months of smiles; see summarise())
     IV(K) = ATM − skew_b·x + curv_b·x²,  x = ln(K/S) × (35 / days)^tenor_alpha
-    above spot (x > 0) the call wing's own skew_up_b / curv_up_b (same IV for a put and a call at one strike)
+    above spot (x > 0) the call wing: skew_up_b + skew_up_vix_b·VIX, curv_up_b + curv_up_vix_b·VIX (same IV for a
+    put and a call at one strike; OTM calls get cheaper vs ATM when VIX is high)
 premium, power, skew and curv are fitted per bucket on real puts from DoltHub `post-no-preference/options`
 (chains from ~Jan 2020), skew_up and curv_up on real calls (`uv run options.py --calls` downloads them);
 `uv run options.py` saves the fit, load_fit() reads it.
@@ -285,6 +286,14 @@ def smile(atm, moneyness, skew, curv=0.0, days=35, skew_up=None, curv_up=None):
     return np.maximum(atm - skew * x + curv * x * x, 0.2 * atm)
 
 
+def wing(b, vix_level):
+    """Call-wing (skew_up, curv_up) at this VIX: linear in VIX, which is clipped to wing_vix_clip, the range the
+    fit saw (2020–26 SPY smiles: VIX 12–57; SPY curv_up would turn negative far above it). Out of sample on SPY
+    103–115% calls, median price error −29% (one all-history median) -> −6%; checked 2026-12-02."""
+    v = np.clip(vix_level, *OPT["wing_vix_clip"])
+    return b["skew_up"] + b.get("skew_up_vix", 0.0) * v, b["curv_up"] + b.get("curv_up_vix", 0.0) * v
+
+
 def month_fit(d):
     """The saved fit on smiles up to the 1st of d's month: no lookahead (Phase 9 walk-forward needs it)."""
     return _month_fit(d.year, d.month)
@@ -296,7 +305,8 @@ def _month_fit(year, month):
 
 
 def default_fit():
-    return {b: {k: OPT.get(f"{k}_{b}", 0.0) for k in ["premium", "power", "vix_power", "jump_k", "drift", "skew", "curv"]}
+    return {b: {k: OPT.get(f"{k}_{b}", 0.0) for k in ["premium", "power", "vix_power", "jump_k", "drift", "skew", "curv",
+                                                     "skew_up", "skew_up_vix", "curv_up", "curv_up_vix"]}
             for b in ["index", "stock"]}
 
 
@@ -306,8 +316,7 @@ def price(ticker, d, moneyness, days, kind="put", fit=None):
     fit = fit or month_fit(d)
     S, T = spot(ticker, d), days / 365
     b = fit[bucket(ticker)]
-    vol = smile(atm_vol(ticker, d, fit, days), moneyness, b["skew"], b["curv"], days,
-                b.get("skew_up"), b.get("curv_up"))
+    vol = smile(atm_vol(ticker, d, fit, days), moneyness, b["skew"], b["curv"], days, *wing(b, vix(d)))
     r, q = rate(d), div_yield(ticker, d)
     out = {"spot": S, "strike": moneyness * S, "vol": vol, "price": bs(S, moneyness * S, T, r, q, vol, kind)}
     return out | greeks(S, moneyness * S, T, r, q, vol, kind)
@@ -476,7 +485,8 @@ def fit(obs):
 def summarise(per):
     """Per-smile fits -> per bucket: log ATM = log premium + power·log base (least squares over smiles; power 1
     and the median ratio if a bucket has under 10 smiles), skew and curv = medians. No smiles: config defaults.
-    Put smiles set all of that; call smiles only skew_up / curv_up (medians, from 10 smiles; else the put side).
+    Put smiles set all of that; call smiles only the call wing: skew_up and curv_up each linear in VIX (least
+    squares over call smiles, from 10; fewer: config defaults = the full 2020–26 fit).
     Stocks, on put AND call smiles (calls come monthly, puts quarterly), from stock_min_smiles smiles (fewer:
     config defaults = the full 2020–26 fit, drift 0; with only Jan–Feb 2020 the fit was 33 vol pts too cheap in
     March 2020): (1) log ATM = log premium + power·log GARCH + vix_power·log VIX on smiles with little reporting
@@ -503,8 +513,11 @@ def summarise(per):
     for b in out:
         c = calls[calls["bucket"] == b]
         up = len(c) >= 10
-        out[b] |= {"skew_up": float(c["skew"].median()) if up else out[b]["skew"],
-                   "curv_up": float(c["curv"].median()) if up else out[b]["curv"], "call_smiles": len(c)}
+        if up:
+            X = np.column_stack([np.ones(len(c)), c["vix"]])
+            (k0, k1), (c0, c1) = (np.linalg.lstsq(X, c[k], rcond=None)[0] for k in ["skew", "curv"])
+            out[b] |= {"skew_up": float(k0), "skew_up_vix": float(k1), "curv_up": float(c0), "curv_up_vix": float(c1)}
+        out[b]["call_smiles"] = len(c)
     return out
 
 
@@ -538,9 +551,10 @@ def errors(obs, f):
     """Model vs real for each option: IV error in vol points, price error vs mid, inside the bid-ask or not."""
     o = obs.copy()
     par = {k: o["bucket"].map({b: f[b].get(k, f[b].get(k.removesuffix("_up"), 0.0)) for b in f})
-           for k in ["premium", "power", "vix_power", "jump_k", "drift", "skew", "curv", "skew_up", "curv_up"]}
+           for k in ["premium", "power", "vix_power", "jump_k", "drift", "skew", "curv"]}
+    w = pd.DataFrame([wing(f[b], v) for b, v in zip(o["bucket"], o["vix"])], index=o.index)
     atm = model_atm(o["base"], par, o["vix"], o["p"], o["jump"], o["dte"])
-    o["model_vol"] = smile(atm, o["moneyness"], par["skew"], par["curv"], o["dte"], par["skew_up"], par["curv_up"])
+    o["model_vol"] = smile(atm, o["moneyness"], par["skew"], par["curv"], o["dte"], w[0], w[1])
     args = (o["spot"], o["strike"], o["dte"] / 365, o["r"], o["q"], o["model_vol"])
     o["model"] = np.where(o.get("kind", "put") == "call", bs(*args, "call"), bs(*args))
     o["vol_err"] = o["model_vol"] - o["vol"]
@@ -601,7 +615,8 @@ def main():
               f"   jump_k {f[b].get('jump_k', 0):.2f}   drift {f[b].get('drift', 0):+.3f}"
               f"   skew {f[b]['skew']:.2f} [{OPT['skew_' + b]}]   curv {f[b]['curv']:.1f} "
               f"[{OPT['curv_' + b]}]   smiles {f[b].get('smiles', 0)}")
-        print(f"         call wing: skew_up {f[b]['skew_up']:.2f}   curv_up {f[b]['curv_up']:.1f}   "
+        print(f"         call wing: skew_up {f[b]['skew_up']:.2f} {f[b]['skew_up_vix']:+.2f}·VIX   "
+              f"curv_up {f[b]['curv_up']:.1f} {f[b]['curv_up_vix']:+.1f}·VIX   "
               f"call smiles {f[b]['call_smiles']}")
     capped = obs.groupby(["date", "ticker"])["vix_ratio"].first() > OPT["vix_clip"][1]
     print(f"  VIX/GARCH_SPY above the {OPT['vix_clip'][1]} cap on {capped.mean():.0%} of smiles")

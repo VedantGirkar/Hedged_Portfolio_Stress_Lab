@@ -353,6 +353,13 @@ New strategy "Hedged: long-dated puts + call overwrite", added beside the others
   out of sample are still −27% at 103–107%: the call wing needs 10 call smiles before it replaces the put side, so
   2020's first months price SPY calls with the put smile. Rejected: a single market-wide jump
   (2026 still −5.3), per-name level correction (name explains only 16%). Hedging tab now shows the saved fit.
+- SPY call wing fix 2026-12-02: the wing is now linear in VIX (skew_up, curv_up = a + b·VIX, VIX clipped to
+  wing_vix_clip 10–60%, least squares over call smiles from 10; fewer: config defaults = full 2020–26 fit). Why:
+  SPY's real wing at 105% / 110% correlates −0.70 / −0.82 with VIX (OTM calls cheapen vs ATM in fear), and before
+  10 call smiles the put side was used (SPY calls −89%). Out of sample, median price error (|error|):
+  SPY 103–107% −26.5% -> −3.5% (28%), 107–115% −58% -> −15% (45%), vol error < 0.5 pt in every band;
+  stocks 103–107% −3% -> +1% (23%), 107–115% −10% -> +9% (39%), >115% −23% -> +40% (pennies; not traded).
+  Alternatives tested on SPY: trailing 3/6/12-month medians (−15 to −18%).
 - Data limits: DoltHub from Jan 2020 only (2018–19 modelled), ~11 strikes per expiry, many names list monthly expiries
   only; no earnings dates; real stock calls are American (early assignment before ex-dividend), the pricer is European.
 

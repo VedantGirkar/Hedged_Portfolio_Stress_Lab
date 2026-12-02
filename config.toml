@@ -111,6 +111,17 @@ chains_start = "2020-01-01"  # DoltHub chains start here (checked 2026-11-26)
 stock_every = 3            # fetch held names' chains every 3rd month (Jan/Apr/Jul/Oct); SPY every month
 fit_moneyness = [0.75, 1.02]  # puts used for the fit and the error table; out of the money only (in-the-money American
                               # puts carry an early-exercise premium a European model can't match)
+# Call wing (above spot) = skew_up + skew_up_vix·VIX, curv_up + curv_up_vix·VIX; starting values = the full 2020–26
+# call fit (2026-12-02), used until a walk-forward month has 10 call smiles
+skew_up_index = 0.50
+skew_up_vix_index = 2.13
+curv_up_index = 10.34
+curv_up_vix_index = -16.77
+skew_up_stock = 0.02
+skew_up_vix_stock = 2.13
+curv_up_stock = 4.39
+curv_up_vix_stock = -0.13
+wing_vix_clip = [0.10, 0.60]  # VIX range the wing was fitted on (12–57); beyond it the line is extrapolation
 fit_moneyness_call = [0.98, 1.30]  # calls for the call wing (skew_up / curv_up): just below spot so the ATM is
                                    # interpolated, to far out of the money (DoltHub lists strikes to ~130%)
 dolt_pause_s = 0.5         # between DoltHub API calls

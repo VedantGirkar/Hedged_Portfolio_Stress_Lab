@@ -1826,7 +1826,7 @@ with tab_hedge:
             go.Scatter(x=grid, y=options.smile(options.model_atm(g["base"].iloc[0], fd, g["vix"].iloc[0], g["p"].iloc[0],
                                                                  g["jump"].iloc[0], g["dte"].iloc[0]), grid,
                                                fd["skew"], fd["curv"], g["dte"].iloc[0],
-                                               fd.get("skew_up"), fd.get("curv_up")),
+                                               *options.wing(fd, g["vix"].iloc[0])),
                        name="Model", line=dict(color=T["core"], width=2), hovertemplate="%{x:.0%}  %{y:.1%}<extra>model</extra>"),
         ])
         fig.update_xaxes(tickformat=".0%", title="Strike ÷ spot")
