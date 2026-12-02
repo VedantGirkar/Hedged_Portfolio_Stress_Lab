@@ -377,8 +377,13 @@ New strategy "Hedged: long-dated puts + call overwrite", added beside the others
   102–105%), same at VIX > 30 (−1.2% vs −1.3%): the new price is the better one. Mechanism: the lower marks fired
   the 3-day −5% trigger on 2020-03-09 instead of 03-12, then de-risk / re-entry days differ (Mar 2020, Aug–Oct
   2022) and the NAV gap compounds to −6.7% by 2026. So single-run CAGRs carry ~±1 pt of trigger-timing noise;
-  rank strategies on the walk-forward. Walk-forward and stress presets not rerun (user runs `uv run validate.py`
-  ~30 min, `uv run stress.py`).
+  rank strategies on the walk-forward.
+- Walk-forward and stress rerun by the user on the new pricer 2026-12-02 (the grid is the fixed-puts strategy; long-
+  dated puts are not in it). Out of sample 2021–Nov 2026: CAGR 15.35% -> 16.46%, Sharpe 0.89 -> 0.99, max DD
+  −15.2% -> −16.0%, Calmar 1.03; hindsight best 17.05% -> 17.11%; config defaults 15.65%; SPY 13.18%. Picks: risk
+  parity, 126d, DD −10%, puts 100% every year; base strike 90% for 2021–22, 95% from 2023 (one 0.10% switch
+  cost). Sensitivity is flat except the optimiser (risk parity 0.66 Calmar vs HRP 0.56). Stress presets: hedged
+  beats unhedged on max drawdown in 82% of 22 runs (was 17 of 22, 77%).
 - Data limits: DoltHub from Jan 2020 only (2018–19 modelled), ~11 strikes per expiry, many names list monthly expiries
   only; no earnings dates; real stock calls are American (early assignment before ex-dividend), the pricer is European.
 
