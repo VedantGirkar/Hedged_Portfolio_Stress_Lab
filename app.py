@@ -359,7 +359,7 @@ if any(SETTINGS):
             ". Every strategy and tab uses them, except the saved stress presets and the walk-forward. Change or reset them on the "
             "Settings tab.", icon=":material/tune:")
 tab_set, tab_uni, tab_port, tab_bt, tab_perf, tab_risk, tab_front, tab_hedge, tab_sand, tab_stress, tab_data = st.tabs(
-    ["Settings", "Universe", "Portfolio", "How we backtest", "Performance", "Risk", "Frontiers", "Hedging",
+    ["Settings", "Universe", "Portfolio", "Backtesting", "Performance", "Risk", "Frontiers", "Hedging",
      "Options Sandbox", "Stress", "Market data"])
 START = data.CFG["dates"]["start"]
 with backtest.portfolio_settings(dict(SETTINGS[0])):
@@ -786,6 +786,28 @@ with tab_bt:  # the backtest method in plain words, for investors; every number 
         f"{H_['budget']:.0%} of value per year, at a bid-ask spread plus ${H_['commission']:.2f} per contract.\n"
         "6. **The day's value is recorded**: cash + stocks + options. Repeat for the next day.")
 
+    st.markdown("<h3>The rules in action: the COVID crash</h3>", unsafe_allow_html=True)
+    a, b = pd.Timestamp("2020-02-14"), pd.Timestamp("2020-06-30")
+    win = navs.loc[a:b]
+    fig = go.Figure([go.Scatter(x=win.index, y=win[k] / win[k].iloc[0] * 1e6, name=k, line=dict(color=c, width=w, dash=dash),
+                                hovertemplate="%{x|%d %b %Y}  $%{y:,.0f}<extra>" + k + "</extra>")
+                     for k, c, w, dash in [(SPY, T["muted"], 1.6, "dot"), (MAIN, T["standby"], 1.6, "solid"),
+                                           (FULL, T["core"], 2.8, "solid")] if k in win])
+    ev = extra["full_triggers"]
+    ev = ev[(ev["level"] == "Portfolio") & ev["fill"].between(a, b)]
+    if len(ev):
+        fig.add_trace(go.Scatter(x=ev["fill"], y=win[FULL][ev["fill"]] / win[FULL].iloc[0] * 1e6, mode="markers",
+                                 name="Rule fired (trade day)", marker=dict(color=T["down"], size=10, symbol="diamond",
+                                                                            line=dict(width=1, color=T["ink"])),
+                                 customdata=np.c_[ev["decision"].dt.strftime("%d %b"), ev["trigger"], ev["action"]],
+                                 hovertemplate="Signal on %{customdata[0]} close: %{customdata[1]}<br>"
+                                               "Traded %{x|%d %b}: %{customdata[2]}<extra></extra>"))
+    fig.update_yaxes(tickprefix="$")
+    show(fig, 400)
+    st.html(f"<p class='note'>$1M in each on {long_date(win.index[0])}. Each diamond is a day the “{FULL}” strategy "
+            "acted on a warning signal; hover for the signal (seen at the previous close) and the trade (made the next "
+            "close). The puts paid out as the market fell, which is why the hedged line falls less.</p>")
+
     st.markdown("<h2>No hindsight: what was known, when</h2>", unsafe_allow_html=True)
     rows = [("Which stocks could be bought", "Each year's candidate list is built from data before its selection date "
              "and frozen to file; companies that later collapsed or left the index stay in it"),
@@ -816,6 +838,25 @@ with tab_bt:  # the backtest method in plain words, for investors; every number 
             f"${table.at[FULL, 'Costs paid']:,.0f} of trading costs for “{FULL}”, and insurance cost "
             f"{pct(table.at[FULL, 'Hedge cost / yr'], False)} of value a year before its payoffs.</p>")
 
+    lad = [k for k, _ in ladder if k in table.index and k != SPY]  # the layers; SPY is a lone reference point
+
+    def dots(ks, mode, colours, pos, line=None):
+        return go.Scatter(x=-table.loc[ks, "Max drawdown"], y=table.loc[ks, "CAGR"], mode=mode, text=ks,
+                          textposition=pos, line=line, showlegend=False, textfont=dict(color=T["ink"], size=12),
+                          marker=dict(size=14, color=colours, line=dict(width=1, color=T["ink"])),
+                          hovertemplate="%{text}<br>%{y:.1%} a year, worst fall -%{x:.1%}<extra></extra>")
+    fig = go.Figure([dots(lad, "lines+markers+text", [T["core"] if k == FULL else T["standby"] for k in lad],
+                          ["bottom center", "top center", "top center", "bottom center"][:len(lad)],
+                          dict(color=T["rule"], width=1.5, dash="dot")),
+                     dots([SPY], "markers+text", [T["muted"]], "top center")])
+    dd = -table.loc[[*lad, SPY], "Max drawdown"]
+    fig.update_xaxes(title="Worst fall from a peak (smaller is better →)", tickformat=".0%",
+                     range=[dd.max() + 0.025, dd.min() - 0.025])  # reversed, padded so the end labels fit
+    fig.update_yaxes(title="Return a year", tickformat=".0%")
+    show(fig, 420)
+    st.html("<p class='note'>Up is more return, right is a smaller worst fall. Picking and weighting the stocks moves up "
+            "and right; the rules and the insurance then give back some return to move further right.</p>")
+
     st.markdown("<h2>Checks the engine passes</h2>", unsafe_allow_html=True)
     ref = backtest.spy_from_dividends(navs.index)
     years = (d1 - d0).days / 365.25
@@ -837,8 +878,8 @@ with tab_bt:  # the backtest method in plain words, for investors; every number 
     if wf_saved is None:
         st.info("No walk-forward runs saved for this start date yet (`uv run validate.py`).")
     else:
-        o = walk_forward_report((validate.OUT / "navs.parquet").stat().st_mtime)["oos"]
-        wfk = "Walk-forward (out of sample)"
+        wfr = walk_forward_report((validate.OUT / "navs.parquet").stat().st_mtime)
+        o, wfk = wfr["oos"], "Walk-forward (out of sample)"
         st.markdown(
             f"<p class='lede'>Settings that look good on 2018–2026 were chosen knowing 2018–2026. So each year from "
             f"{validate.V['first_test']}, the settings were re-picked from {len(wf_saved[1])} candidates using only "
@@ -846,6 +887,12 @@ with tab_bt:  # the backtest method in plain words, for investors; every number 
             f"<b>{pct(o.at[wfk, 'CAGR'], False)}</b> a year with a worst fall of <b>{pct(o.at[wfk, 'Max drawdown'])}</b>, "
             f"against {pct(o.at[SPY, 'CAGR'], False)} and {pct(o.at[SPY, 'Max drawdown'])} for SPY over the same "
             "years. Details are on the Performance tab.</p>", unsafe_allow_html=True)
+        cv = wfr["curves"][[wfk, SPY]] * backtest.CAP["total"]
+        fig = go.Figure([go.Scatter(x=cv.index, y=cv[k], name=k, line=dict(color=c, width=w, dash=dash),
+                                    hovertemplate="%{x|%d %b %Y}  $%{y:,.0f}<extra>" + k + "</extra>")
+                         for k, c, w, dash in [(SPY, T["muted"], 1.6, "dot"), (wfk, T["core"], 2.6, "solid")]])
+        fig.update_yaxes(tickprefix="$")
+        show(fig, 380)
 
     st.markdown("<h2>What this backtest cannot tell you</h2>", unsafe_allow_html=True)
     st.markdown(
