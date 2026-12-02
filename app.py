@@ -358,9 +358,9 @@ if any(SETTINGS):
     banner.info("Custom settings are on: " + ", ".join(f"{k} = {v}" for part in SETTINGS for k, v in part) +
             ". Every strategy and tab uses them, except the saved stress presets and the walk-forward. Change or reset them on the "
             "Settings tab.", icon=":material/tune:")
-tab_set, tab_uni, tab_port, tab_perf, tab_risk, tab_front, tab_hedge, tab_sand, tab_stress, tab_data = st.tabs(
-    ["Settings", "Universe", "Portfolio", "Performance", "Risk", "Frontiers", "Hedging", "Options Sandbox", "Stress",
-     "Market data"])
+tab_set, tab_uni, tab_port, tab_bt, tab_perf, tab_risk, tab_front, tab_hedge, tab_sand, tab_stress, tab_data = st.tabs(
+    ["Settings", "Universe", "Portfolio", "How we backtest", "Performance", "Risk", "Frontiers", "Hedging",
+     "Options Sandbox", "Stress", "Market data"])
 START = data.CFG["dates"]["start"]
 with backtest.portfolio_settings(dict(SETTINGS[0])):
     MAIN = portfolio.main()  # the main optimiser, as set on the Settings tab
@@ -759,6 +759,107 @@ with tab_uni:
             for reason, n in counts.items()) + "</table>")
 
 # ---------- Performance tab ----------
+with tab_bt:  # the backtest method in plain words, for investors; every number is read from the same runs as Performance
+    navs, table, trades, extra = backtest_runs(START, VERSION)
+    FULL, TRIG_V, SPY = extra["full_variant"], extra["trigger_variant"], "SPY buy & hold"
+    C, Tg, H_ = backtest.COSTS, backtest.TRIG | extra["trig"], hedging.H | extra["hedge_cfg"]
+    d0, d1 = navs.index[0], navs.index[-1]
+    st.markdown(
+        f"<p class='story'>We replayed <b>${backtest.CAP['total'] / 1e6:.0f}M</b> through every trading day from "
+        f"<b>{long_date(d0)}</b> to <b>{long_date(d1)}</b>, as if the strategy had been run live: rules fixed in "
+        "advance, <b class='core'>only what was known on each day</b>, and every cost paid.</p>"
+        "<p class='lede'>A backtest is a simulation, not a track record. This page shows how the simulation works, "
+        "what stops it from cheating with hindsight, the checks it passes, and what it cannot tell you. The results "
+        "themselves are on the Performance tab.</p>", unsafe_allow_html=True)
+
+    st.markdown("<h2>One day in the simulation</h2>", unsafe_allow_html=True)
+    st.markdown(
+        f"1. **Cash earns interest** at the 3-month T-bill rate published the day before. "
+        f"{backtest.CAP['reserve']:.0%} of the portfolio is always kept in cash to pay for insurance.\n"
+        "2. **The insurance (SPY put options) is valued** at the day's close; anything expiring pays out what it is worth.\n"
+        "3. **The rules are checked on yesterday's close**: is it a monthly rebalance day (after the 2nd Friday)? Did a "
+        "warning signal fire (a sharp fall, a 10% drawdown, VIX above 30)? Has a stock or sector grown past its cap?\n"
+        f"4. **Trades fill at today's close**, never at the price that triggered them, and pay {C['slippage_bps']} bps "
+        f"slippage ({C['slippage_bps_stress']} bps when VIX is above {C['stress_vix']}). Changes under "
+        f"{C['min_trade']:.1%} of the portfolio are skipped, as a real manager would.\n"
+        "5. **The insurance is rolled or topped up** after the stock trades, within a premium budget of "
+        f"{H_['budget']:.0%} of value per year, at a bid-ask spread plus ${H_['commission']:.2f} per contract.\n"
+        "6. **The day's value is recorded**: cash + stocks + options. Repeat for the next day.")
+
+    st.markdown("<h2>No hindsight: what was known, when</h2>", unsafe_allow_html=True)
+    rows = [("Which stocks could be bought", "Each year's candidate list is built from data before its selection date "
+             "and frozen to file; companies that later collapsed or left the index stay in it"),
+            ("Index membership", "The S&P 500 member list as it was on each decision day"),
+            ("Sectors", "The classification as of the 1st of each month (the 2018 and 2023 reshuffles included)"),
+            ("Weights", "Risk estimated only from prices up to the decision day"),
+            ("Timing", "Decide at the close, trade at the next day's close"),
+            ("Option prices", "The pricing model is refitted each month on option data from before that month"),
+            ("Delisted stocks", "Held at their last price and sold at the next rebalance, losses included")]
+    st.html("<table class='tbl'><tr><th>What</th><th>How the simulation sees it</th></tr>"
+            + "".join(f"<tr><td>{a}</td><td style='white-space:normal'>{b}</td></tr>" for a, b in rows) + "</table>")
+
+    st.markdown("<h2>Building the strategy one layer at a time</h2>", unsafe_allow_html=True)
+    st.markdown("<p class='lede'>Every row is the same engine on the same days. Each layer adds one idea, so you can "
+                "see what it adds and what it costs.</p>", unsafe_allow_html=True)
+    ladder = [(SPY, "The market: 100% SPY, bought once"),
+              ("Core 10 buy & hold", "The 10 starting stocks, equal weight, never traded"),
+              (MAIN, f"Up to {portfolio.P['target_holdings']} stocks, chosen monthly, weighted by {MAIN.lower()}"),
+              (TRIG_V, "+ emergency rules: rebalance on sharp falls, cash on a drawdown, tighter caps when VIX spikes"),
+              (FULL, "+ insurance: SPY puts always on, more bought when a warning fires")]
+    cols = {"CAGR": pct, "Max drawdown": pct, "Sharpe": lambda x: f"{x:.2f}", "Final value": lambda x: f"${x / 1e6:.2f}M"}
+    st.html("<table class='tbl'><tr><th>Strategy</th><th>What it adds</th>"
+            + "".join(f"<th class='num'>{c}</th>" for c in cols) + "</tr>"
+            + "".join(f"<tr{' class=core' if k == FULL else ''}><td class='tk'>{k}</td><td style='white-space:normal'>{why}"
+                      "</td>" + "".join(f"<td class='num'>{f(table.at[k, c])}</td>" for c, f in cols.items()) + "</tr>"
+                      for k, why in ladder if k in table.index) + "</table>")
+    st.html(f"<p class='note'>{long_date(d0)} to {long_date(d1)}. Costs already taken out: "
+            f"${table.at[FULL, 'Costs paid']:,.0f} of trading costs for “{FULL}”, and insurance cost "
+            f"{pct(table.at[FULL, 'Hedge cost / yr'], False)} of value a year before its payoffs.</p>")
+
+    st.markdown("<h2>Checks the engine passes</h2>", unsafe_allow_html=True)
+    ref = backtest.spy_from_dividends(navs.index)
+    years = (d1 - d0).days / 365.25
+    gap = table.at[SPY, "CAGR"] - ((ref.iloc[-1] / ref.iloc[0]) ** (1 / years) - 1)
+    cap = extra["caps"].loc[FULL]
+    checks = [("Prices are right", f"SPY rebuilt independently from closes and dividends matches the engine within "
+               f"{abs(gap):.3%} a year", abs(gap) < 0.001),
+              ("Caps hold every day", f"Largest stock {cap['max stock']:.1%}, largest sector {cap['max sector']:.1%}, "
+               f"against caps of {portfolio.P['max_weight']:.0%} / {portfolio.P['max_sector']:.0%}",
+               cap["stock days over"] == 0 and cap["sector days over"] == 0),
+              ("No peeking ahead", "A run stopped at the end of a year gives exactly the values of the full run up to "
+               "that point (`uv run validate.py --check`)", None)]
+    for name, what, ok in checks:
+        icon = ":material/check_circle:" if ok else ":material/cancel:" if ok is False else ":material/science:"
+        st.markdown(f"{icon} **{name}**: {what}")
+
+    st.markdown("<h2>The honest test: out of sample</h2>", unsafe_allow_html=True)
+    wf_saved = validate.load() if saved_for_start(validate.OUT) else None
+    if wf_saved is None:
+        st.info("No walk-forward runs saved for this start date yet (`uv run validate.py`).")
+    else:
+        o = walk_forward_report((validate.OUT / "navs.parquet").stat().st_mtime)["oos"]
+        wfk = "Walk-forward (out of sample)"
+        st.markdown(
+            f"<p class='lede'>Settings that look good on 2018–2026 were chosen knowing 2018–2026. So each year from "
+            f"{validate.V['first_test']}, the settings were re-picked from {len(wf_saved[1])} candidates using only "
+            f"the years before, then run on the next year they had never seen. Chained together: "
+            f"<b>{pct(o.at[wfk, 'CAGR'], False)}</b> a year with a worst fall of <b>{pct(o.at[wfk, 'Max drawdown'])}</b>, "
+            f"against {pct(o.at[SPY, 'CAGR'], False)} and {pct(o.at[SPY, 'Max drawdown'])} for SPY over the same "
+            "years. Details are on the Performance tab.</p>", unsafe_allow_html=True)
+
+    st.markdown("<h2>What this backtest cannot tell you</h2>", unsafe_allow_html=True)
+    st.markdown(
+        "- **It is not a live record.** No money has been traded on it yet.\n"
+        "- **Option prices are modelled**, calibrated on real quotes from 2020–26; before 2020 the same model is used "
+        "without real prices to check it.\n"
+        "- **No taxes, fees beyond slippage and option commissions, or market impact**; fractional shares are assumed.\n"
+        "- **Free data sources**, with some gaps in older price histories.\n"
+        f"- **Eight-odd years hold only a few crises** (Q4 2018, COVID, 2022, April 2025). The Stress tab replays "
+        "older ones on today's portfolio.\n"
+        "- Hypothetical results; past simulated performance does not predict future returns.")
+    if any(SETTINGS):
+        st.html("<p class='note'>Custom settings are on, so the numbers above use them, not the config defaults.</p>")
+
 with tab_perf:
     navs, table, trades, extra = backtest_runs(START, VERSION)
     LINES = {"SPY buy & hold": (T["muted"], "dot", 1.8), "Core 10 buy & hold": (T["rule"], "solid", 1.4),
