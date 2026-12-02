@@ -1778,6 +1778,8 @@ with tab_hedge:
     show(fig, 320)
     st.html(f"<p class='note'>Checked on each purchase day: the highest is {pct(hedging.budget_check(hlog), False)} "
             f"against the {HG['budget']:.0%} cap. The line can sit above the cap afterwards when the portfolio falls. "
+            f"A reading a little over the cap is not a breach: call premium received counts as funding, and it leaves "
+            f"the 12-month window before the puts it paid for do; no single purchase used more room than it had. "
             f"When the budget binds the base layer is bought smaller; top-ups and stock spreads always leave room for "
             f"the next base roll. Reserve floor ({HG['reserve_floor']:.1%} cash) blocked new hedges on "
             f"{int(hdaily['blocked'].sum())} days.</p>")

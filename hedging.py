@@ -170,7 +170,8 @@ def betas(px, d, names):
     """252d beta vs SPY of each name, daily returns up to d."""
     r = px.loc[:d, list(names) + ["SPY"]].iloc[-(H["beta_window"] + 1):].pct_change().iloc[1:]
     m = r.pop("SPY")
-    return r.apply(lambda s: s.cov(m) / m.var())
+    v = m.var()
+    return r.apply(lambda s: s.cov(m) / v) if v > 0 else pd.Series(np.nan, index=r.columns)  # flat SPY: no beta
 
 
 def at_risk(px, d, universe_names, held):
