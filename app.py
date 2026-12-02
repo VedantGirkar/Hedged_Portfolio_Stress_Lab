@@ -20,7 +20,7 @@ import stress
 import universe
 import validate
 
-st.set_page_config(page_title="Portfolio Stress Testing", layout="wide")
+st.set_page_config(page_title="Portfolio Stress Testing lab", layout="wide")
 
 THEMES = {
     "dark": dict(bg="#0F1A2B", panel="#16233A", ink="#E9EDF3", muted="#8D9AB0", rule="#24324C",
@@ -54,7 +54,7 @@ T = THEMES["dark" if dark else "light"]
 css = (data.ROOT / "app.css").read_text()
 st.markdown("<style>:root{" + "".join(f"--{k}:{v};" for k, v in T.items()) + "}" + css + "</style>",
             unsafe_allow_html=True)
-left.markdown("<h1>Portfolio Stress Testing</h1>"
+left.markdown("<h1>Portfolio Stress Testing lab</h1>"
               "<p class='subtitle'>How the stocks are chosen, and how they compare with the index</p>",
               unsafe_allow_html=True)
 
@@ -167,6 +167,14 @@ def long_date(d):
 # ---------- cached data ----------
 
 @st.cache_data
+def full_names(tickers):
+    """Chart labels: 'Coca-Cola Company [KO]', the snapshot name without its bracketed part; the ticker alone when there's no name."""
+    names = data.company_names().str.replace(r"\s*\(.*?\)", "", regex=True).str.strip()
+    names["LLY"] = "Eli Lilly"  # snapshot says "Lilly (Eli)"
+    return [f"{names[t]} [{t}]" if names.get(t) else t for t in tickers]
+
+
+@st.cache_data
 def frozen_universes(start, files):
     """Reads the frozen CSVs only; building them is `uv run universe.py`. files: FILES, so a rebuild shows."""
     out, names = {}, data.company_names()
@@ -255,6 +263,20 @@ def sector_weights(start, version, variant):
     for _, g in w.groupby([w.index.year, w.index.month]):
         out.append(g.T.groupby(at(g.index[0]).reindex(g.columns).fillna("Unknown")).sum().T)
     return pd.concat(out).fillna(0.0)
+
+
+@st.cache_data
+def rebalance_holdings(start, version, variant):
+    """Holdings on each rebalance fill day and the last day, for the Portfolio tab's replay: stocks with their
+    point-in-time sector, and the rest of the value (cash, and puts for the hedged strategies) as Cash."""
+    extra = backtest_runs(start, version)[3]
+    w, at, rows = extra["weights"][variant], backtest.sector_lookup(), []
+    for d in sorted((set(extra["path"]) & set(w.index)) | {w.index[-1]}):
+        s_ = w.loc[d]
+        s_ = s_[s_ > 1e-6]
+        rows.append(pd.DataFrame({"date": d, "ticker": [*s_.index, "Cash"], "weight": [*s_, 1 - s_.sum()],
+                                  "sector": [*at(d).reindex(s_.index).fillna("Unknown"), ""]}))
+    return pd.concat(rows, ignore_index=True)
 
 
 @st.cache_data
@@ -954,7 +976,7 @@ with tab_perf:
     fv = table["Final value"] / 1e6
     st.markdown(
         f"<p class='story'>${cap / 1e6:.0f}M invested on <b>{long_date(navs.index[0])}</b> was worth "
-        f"<b class='core'>${fv[FULL]:.2f}M</b> with the “{FULL}” strategy by "
+        f"<b class='core'>${fv[FULL]:.2f}M</b> with the <b class='core'>“{FULL}”</b> strategy by "
         f"<b>{long_date(navs.index[-1])}</b> (max drawdown {pct(table.at[FULL, 'Max drawdown'])}), against "
         f"<b>${fv['SPY buy & hold']:.2f}M</b> in SPY (max drawdown {pct(table.at['SPY buy & hold', 'Max drawdown'])}) "
         f"and <b>${fv[MAIN]:.2f}M</b> with plain {MAIN.lower()} weights and no triggers or hedges.</p>"
@@ -1246,6 +1268,142 @@ with tab_perf:
                     "settings look good with hindsight, not what the walk-forward could have known.</p>")
 
 # ---------- Portfolio tab ----------
+# dataviz reference palette, categorical slots 1-7 (validated light / dark); more sectors fold into "Other sectors"
+SERIES = {"light": ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6"],
+          "dark": ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9"]}
+NEUTRAL = {"Other sectors": T["muted"], "Cash": "#33415C" if dark else "#C9D1DD", "Puts": T["standby"]}
+OFF_BOOK = ["Cash", "Puts"]
+
+
+def rgba(hex_, a):
+    h = hex_.lstrip("#")
+    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
+
+
+def sector_groups(h):
+    """Colour key for one scenario: the 7 sectors with the most weight on any day keep their own colour (fixed for
+    the whole scenario, so a sector never changes colour), the rest fold into "Other sectors"; cash and puts grey.
+    -> (holdings with a `group` column, {group: colour}, group order)."""
+    stocks = h[~h["ticker"].isin(OFF_BOOK)]
+    peak = stocks.groupby(["date", "sector"])["weight"].sum().groupby(level="sector").max().sort_values(ascending=False)
+    top = list(peak.index[:7])
+    group = h["sector"].where(h["sector"].isin(top), "Other sectors")
+    group = group.mask(h["ticker"] == "Cash", "Cash").mask(h["ticker"] == "Puts", "Puts")
+    order = top + [g for g in ["Other sectors", *OFF_BOOK] if g in set(group)]
+    return h.assign(group=group), dict(zip(top, SERIES["dark" if dark else "light"])) | NEUTRAL, order
+
+
+def slice_text(w, floor=0.02):
+    """Pie labels for slices of at least `floor` only, so empty and tiny slices aren't labelled "0%"."""
+    return [f"{x:.0%}" if x >= floor else "" for x in w]
+
+
+def group_weights(h, order):
+    return h.pivot_table(index="date", columns="group", values="weight", aggfunc="sum").reindex(columns=order).fillna(0.0)
+
+
+def traded_on(trades, d):
+    t = trades[trades["date"] == d]
+    return list(dict.fromkeys(t.loc[t["side"] == "Buy", "ticker"])), list(dict.fromkeys(t.loc[t["side"] == "Sell", "ticker"]))
+
+
+def replay(h, nav, trades, n, colors, order, base="injection day", label_every=21, held_only=False):
+    """Play-button replay: the value line with a moving dot, the sector donut and every holding's weight, one frame
+    per day in `h`. Bars outlined green were bought that day, red sold. n: the stress end (dashed line), or None.
+    held_only: rows are that frame's holdings (plus names just sold), largest first, instead of one fixed row for
+    every name ever held; for long runs where most names come and go."""
+    days = list(h["date"].drop_duplicates().sort_values())
+    rel = nav / nav.iloc[0]
+    stocks = h[~h["ticker"].isin(OFF_BOOK)]
+    first = stocks[stocks["date"] == days[0]].sort_values("weight", ascending=False)["ticker"].tolist()
+    tickers = first + [t for t in stocks.sort_values("date")["ticker"].unique() if t not in first]  # fixed rows
+    group_of = stocks.drop_duplicates("ticker").set_index("ticker")["group"]
+    sector_of = stocks.drop_duplicates("ticker").set_index("ticker")["sector"]
+    gw = group_weights(h, order)
+    w = stocks.pivot_table(index="date", columns="ticker", values="weight").reindex(index=days, columns=tickers).fillna(0.0)
+    xmax = float(w.max().max()) * 1.35
+
+    def rows(i):
+        if not held_only:
+            return tickers
+        now = w.loc[days[i]]
+        now = list(now[now > 1e-6].sort_values(ascending=False).index)
+        before = w.loc[days[i - 1]] if i else now
+        return now + [t for t in w.columns if i and before[t] > 1e-6 and t not in now]  # sold: a 0 bar, outlined red
+
+    k = max(len(rows(i)) for i in range(len(days))) if held_only else len(tickers)
+
+    def caption(d):
+        b, s = traded_on(trades, d)
+        return (f"<b>{pd.Timestamp(d):%d %b %Y}</b>   value {rel[d]:.3f}× {base}"
+                + (f"   ·   <span style='color:{T['up']}'>bought {', '.join(b)}</span>" if b else "")
+                + (f"   ·   <span style='color:{T['down']}'>sold {', '.join(s)}</span>" if s else ""))
+
+    def axis(i):
+        r = rows(i)
+        return dict(tickvals=list(range(k)), ticktext=full_names(r) + [""] * (k - len(r))) if held_only else \
+            dict(tickvals=tickers, ticktext=full_names(tickers))
+
+    def moving(i):
+        d = days[i]
+        b, s = traded_on(trades, d)
+        r = rows(i)
+        y = list(range(len(r))) if held_only else r
+        edge = [T["up"] if t in b else T["down"] if t in s else "rgba(0,0,0,0)" for t in r]
+        return [
+            go.Scatter(x=[d], y=[rel[d]], mode="markers", hoverinfo="skip", showlegend=False,
+                       marker=dict(size=12, color=T["core"], line=dict(color=T["bg"], width=2))),
+            go.Pie(labels=order, values=gw.loc[d].clip(lower=0).to_numpy(), sort=False, direction="clockwise",
+                   hole=0.55, text=slice_text(gw.loc[d]), textinfo="text", textfont=dict(color=T["ink"]),
+                   insidetextorientation="horizontal",
+                   marker=dict(colors=[colors[g] for g in order], line=dict(color=T["bg"], width=2)),
+                   hovertemplate="%{label}: %{percent}<extra></extra>"),
+            go.Bar(x=w.loc[d, r].to_numpy(), y=y, orientation="h", showlegend=False,
+                   marker=dict(color=[colors[group_of[t]] for t in r], line=dict(color=edge, width=3)),
+                   text=["▲ bought" if t in b else "▼ sold" if t in s else "" for t in r], textposition="outside",
+                   textfont=dict(color=T["muted"], size=11), cliponaxis=False,
+                   customdata=[[f, sector_of[t]] for f, t in zip(full_names(r), r)],
+                   hovertemplate="%{customdata[0]} (%{customdata[1]}): %{x:.1%}<extra></extra>")]
+
+    fig = make_subplots(rows=2, cols=2, specs=[[{"colspan": 2}, None], [{"type": "domain"}, {}]],
+                        row_heights=[0.24, 0.76], column_widths=[0.4, 0.6], vertical_spacing=0.08, horizontal_spacing=0.2,
+                        subplot_titles=[f"Portfolio value, × {base}", "Sectors", "Holdings, weight"])
+    fig.add_trace(go.Scatter(x=rel.index, y=rel, line=dict(color=T["core"], width=2), showlegend=False,
+                             hovertemplate="%{x|%d %b %Y}  %{y:.3f}×<extra></extra>"), 1, 1)
+    first_data = moving(0)
+    fig.add_trace(first_data[0], 1, 1)
+    fig.add_trace(first_data[1], 2, 1)
+    fig.add_trace(first_data[2], 2, 2)
+    if n is not None:
+        fig.add_vline(x=rel.index[min(n, len(rel) - 1)], line=dict(color=T["down"], dash="dash", width=1), row=1, col=1)
+    fig.frames = [go.Frame(data=moving(i), traces=[1, 2, 3], name=str(i),
+                           layout=dict(title_text=caption(d), yaxis2=axis(i)) if held_only else dict(title_text=caption(d)))
+                  for i, d in enumerate(days)]
+    play = dict(frame=dict(duration=110, redraw=True), fromcurrent=True, transition=dict(duration=0))
+    btn = dict(bgcolor=T["panel"], bordercolor=T["rule"], font=dict(color=T["ink"], family=FONT))
+    style(fig, max(1000, 300 + 16 * k))  # taller when there are many rows of names
+    fig.update_layout(
+        title=dict(text=caption(days[0]), x=0, xanchor="left", font=dict(size=14, color=T["ink"])),
+        margin=dict(t=70, b=170), legend=dict(orientation="h", x=0, y=-0.06, yanchor="top"),
+        updatemenus=[dict(type="buttons", direction="left", x=0, y=-0.17, xanchor="left", yanchor="top",
+                          showactive=False, pad=dict(t=0, r=8), **btn, buttons=[
+                              dict(label="▶ Play", method="animate", args=[None, play]),
+                              dict(label="❚❚ Pause", method="animate",
+                                   args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate")])])],
+        sliders=[dict(active=0, x=0.16, len=0.84, y=-0.15, yanchor="top", pad=dict(t=0),
+                      currentvalue=dict(visible=False), font=dict(color=T["muted"], size=10), bgcolor=T["rule"],
+                      bordercolor=T["rule"], tickcolor=T["rule"], activebgcolor=T["core"],
+                      steps=[dict(method="animate", label=f"{pd.Timestamp(d):%b %y}" if i % label_every == 0 else "",
+                                  args=[[str(i)], dict(mode="immediate", frame=dict(duration=0, redraw=True),
+                                                       transition=dict(duration=0))]) for i, d in enumerate(days)])])
+    fig.update_xaxes(range=[0, xmax], tickformat=".0%", row=2, col=2)
+    fig.update_yaxes(autorange="reversed", tickmode="array", tickfont=dict(size=10), row=2, col=2, **axis(0))
+    if held_only:
+        fig.update_yaxes(range=[k - 0.5, -0.5], autorange=False, row=2, col=2)  # same rows every frame
+    fig.update_annotations(font=dict(family=FONT, color=T["muted"], size=13))
+    render(fig)
+
+
 with tab_port:
     navs, table, trades, extra = backtest_runs(START, VERSION)
     FULL = extra["full_variant"]
@@ -1280,6 +1438,13 @@ with tab_port:
     fig.update_layout(showlegend=False)
     fig.update_yaxes(tickformat=".0%", range=[0, 1])
     show(fig, 480)
+
+    st.markdown("<h2>Holdings, rebalance by rebalance</h2>", unsafe_allow_html=True)
+    st.html("<p class='lede'>Press play to watch the portfolio from the start to today, one frame per monthly "
+            "rebalance: the value, the sector mix and every holding. Bars outlined green are bought that day, red "
+            "sold. Cash includes the puts for the hedged strategies.</p>")
+    hp, colors_, order_ = sector_groups(rebalance_holdings(START, VERSION, v))
+    replay(hp, navs[v], trades[v], None, colors_, order_, base="start", label_every=12, held_only=True)
 
     st.markdown("<h2>Sector exposure</h2>", unsafe_allow_html=True)
     sw = sector_weights(START, VERSION, v)
@@ -1375,9 +1540,9 @@ with tab_risk:
             with backtest.portfolio_settings(extra["port"]):  # the Settings tab's risk lookback
                 cov = portfolio.covariance(portfolio.returns_window(extra["hist"], d, list(wt.index)))
             rc = portfolio.risk_contributions(wt, cov).sort_values()
-            fig = go.Figure([go.Bar(y=rc.index, x=wt[rc.index] / wt.sum(), orientation="h", name="Share of stocks",
+            fig = go.Figure([go.Bar(y=full_names(list(rc.index)), x=wt[rc.index] / wt.sum(), orientation="h", name="Share of stocks",
                                     marker=dict(color=T["standby"])),
-                             go.Bar(y=rc.index, x=rc, orientation="h", name="Share of risk", marker=dict(color=T["core"]))])
+                             go.Bar(y=full_names(list(rc.index)), x=rc, orientation="h", name="Share of risk", marker=dict(color=T["core"]))])
             fig.update_layout(barmode="group")
             fig.update_xaxes(tickformat=".0%")
             show(fig, max(340, 22 * len(rc)))
@@ -2093,118 +2258,6 @@ def scenario_note(sp, day):
                 f" over {sp['days']} trading days, {sp['shape']}, vol × {sp['vol']:g}, correlation boost {sp['corr']:g}, "
                 f"VIX up to × {sp['iv']:g}")
     return f"<p class='note'>{text}. {sp['note'][:1].upper() + sp['note'][1:] + '.' if sp['note'] else ''}</p>"
-
-
-# dataviz reference palette, categorical slots 1-7 (validated light / dark); more sectors fold into "Other sectors"
-SERIES = {"light": ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6"],
-          "dark": ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#9085e9"]}
-NEUTRAL = {"Other sectors": T["muted"], "Cash": "#33415C" if dark else "#C9D1DD", "Puts": T["standby"]}
-OFF_BOOK = ["Cash", "Puts"]
-
-
-def rgba(hex_, a):
-    h = hex_.lstrip("#")
-    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
-
-
-def sector_groups(h):
-    """Colour key for one scenario: the 7 sectors with the most weight on any day keep their own colour (fixed for
-    the whole scenario, so a sector never changes colour), the rest fold into "Other sectors"; cash and puts grey.
-    -> (holdings with a `group` column, {group: colour}, group order)."""
-    stocks = h[~h["ticker"].isin(OFF_BOOK)]
-    peak = stocks.groupby(["date", "sector"])["weight"].sum().groupby(level="sector").max().sort_values(ascending=False)
-    top = list(peak.index[:7])
-    group = h["sector"].where(h["sector"].isin(top), "Other sectors")
-    group = group.mask(h["ticker"] == "Cash", "Cash").mask(h["ticker"] == "Puts", "Puts")
-    order = top + [g for g in ["Other sectors", *OFF_BOOK] if g in set(group)]
-    return h.assign(group=group), dict(zip(top, SERIES["dark" if dark else "light"])) | NEUTRAL, order
-
-
-def slice_text(w, floor=0.02):
-    """Pie labels for slices of at least `floor` only, so empty and tiny slices aren't labelled "0%"."""
-    return [f"{x:.0%}" if x >= floor else "" for x in w]
-
-
-def group_weights(h, order):
-    return h.pivot_table(index="date", columns="group", values="weight", aggfunc="sum").reindex(columns=order).fillna(0.0)
-
-
-def traded_on(trades, d):
-    t = trades[trades["date"] == d]
-    return list(dict.fromkeys(t.loc[t["side"] == "Buy", "ticker"])), list(dict.fromkeys(t.loc[t["side"] == "Sell", "ticker"]))
-
-
-def replay(h, nav, trades, n, colors, order):
-    """Play-button replay: the value line with a moving dot, the sector donut and every holding's weight, day by
-    day. Bars outlined green were bought that day, red sold."""
-    days = list(h["date"].drop_duplicates().sort_values())
-    rel = nav / nav.iloc[0]
-    stocks = h[~h["ticker"].isin(OFF_BOOK)]
-    first = stocks[stocks["date"] == days[0]].sort_values("weight", ascending=False)["ticker"].tolist()
-    tickers = first + [t for t in stocks.sort_values("date")["ticker"].unique() if t not in first]  # fixed rows
-    group_of = stocks.drop_duplicates("ticker").set_index("ticker")["group"]
-    sector_of = stocks.drop_duplicates("ticker").set_index("ticker")["sector"]
-    gw = group_weights(h, order)
-    w = stocks.pivot_table(index="date", columns="ticker", values="weight").reindex(index=days, columns=tickers).fillna(0.0)
-    xmax = float(w.max().max()) * 1.35
-
-    def caption(d):
-        b, s = traded_on(trades, d)
-        return (f"<b>{pd.Timestamp(d):%d %b %Y}</b>   value {rel[d]:.3f}× injection day"
-                + (f"   ·   <span style='color:{T['up']}'>bought {', '.join(b)}</span>" if b else "")
-                + (f"   ·   <span style='color:{T['down']}'>sold {', '.join(s)}</span>" if s else ""))
-
-    def moving(d):
-        b, s = traded_on(trades, d)
-        edge = [T["up"] if t in b else T["down"] if t in s else "rgba(0,0,0,0)" for t in tickers]
-        return [
-            go.Scatter(x=[d], y=[rel[d]], mode="markers", hoverinfo="skip", showlegend=False,
-                       marker=dict(size=12, color=T["core"], line=dict(color=T["bg"], width=2))),
-            go.Pie(labels=order, values=gw.loc[d].clip(lower=0).to_numpy(), sort=False, direction="clockwise",
-                   hole=0.55, text=slice_text(gw.loc[d]), textinfo="text", textfont=dict(color=T["ink"]),
-                   insidetextorientation="horizontal",
-                   marker=dict(colors=[colors[g] for g in order], line=dict(color=T["bg"], width=2)),
-                   hovertemplate="%{label}: %{percent}<extra></extra>"),
-            go.Bar(x=w.loc[d].to_numpy(), y=tickers, orientation="h", showlegend=False,
-                   marker=dict(color=[colors[group_of[t]] for t in tickers], line=dict(color=edge, width=3)),
-                   text=["▲ bought" if t in b else "▼ sold" if t in s else "" for t in tickers], textposition="outside",
-                   textfont=dict(color=T["muted"], size=11), cliponaxis=False,
-                   customdata=[sector_of[t] for t in tickers],
-                   hovertemplate="%{y} (%{customdata}): %{x:.1%}<extra></extra>")]
-
-    fig = make_subplots(rows=2, cols=2, specs=[[{"colspan": 2}, None], [{"type": "domain"}, {}]],
-                        row_heights=[0.24, 0.76], column_widths=[0.4, 0.6], vertical_spacing=0.08,
-                        subplot_titles=["Portfolio value, × injection day", "Sectors", "Holdings, weight"])
-    fig.add_trace(go.Scatter(x=rel.index, y=rel, line=dict(color=T["core"], width=2), showlegend=False,
-                             hovertemplate="%{x|%d %b %Y}  %{y:.3f}×<extra></extra>"), 1, 1)
-    first_data = moving(days[0])
-    fig.add_trace(first_data[0], 1, 1)
-    fig.add_trace(first_data[1], 2, 1)
-    fig.add_trace(first_data[2], 2, 2)
-    fig.add_vline(x=rel.index[min(n, len(rel) - 1)], line=dict(color=T["down"], dash="dash", width=1), row=1, col=1)
-    fig.frames = [go.Frame(data=moving(d), traces=[1, 2, 3], name=str(i), layout=dict(title_text=caption(d)))
-                  for i, d in enumerate(days)]
-    play = dict(frame=dict(duration=110, redraw=True), fromcurrent=True, transition=dict(duration=0))
-    btn = dict(bgcolor=T["panel"], bordercolor=T["rule"], font=dict(color=T["ink"], family=FONT))
-    style(fig, 1000)
-    fig.update_layout(
-        title=dict(text=caption(days[0]), x=0, xanchor="left", font=dict(size=14, color=T["ink"])),
-        margin=dict(t=70, b=170), legend=dict(orientation="h", x=0, y=-0.06, yanchor="top"),
-        updatemenus=[dict(type="buttons", direction="left", x=0, y=-0.17, xanchor="left", yanchor="top",
-                          showactive=False, pad=dict(t=0, r=8), **btn, buttons=[
-                              dict(label="▶ Play", method="animate", args=[None, play]),
-                              dict(label="❚❚ Pause", method="animate",
-                                   args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate")])])],
-        sliders=[dict(active=0, x=0.16, len=0.84, y=-0.15, yanchor="top", pad=dict(t=0),
-                      currentvalue=dict(visible=False), font=dict(color=T["muted"], size=10), bgcolor=T["rule"],
-                      bordercolor=T["rule"], tickcolor=T["rule"], activebgcolor=T["core"],
-                      steps=[dict(method="animate", label=f"{pd.Timestamp(d):%b %y}" if i % 21 == 0 else "",
-                                  args=[[str(i)], dict(mode="immediate", frame=dict(duration=0, redraw=True),
-                                                       transition=dict(duration=0))]) for i, d in enumerate(days)])])
-    fig.update_xaxes(range=[0, xmax], tickformat=".0%", row=2, col=2)
-    fig.update_yaxes(autorange="reversed", tickmode="array", tickvals=tickers, tickfont=dict(size=10), row=2, col=2)
-    fig.update_annotations(font=dict(family=FONT, color=T["muted"], size=13))
-    render(fig)
 
 
 def sector_area(h, n, colors, order):
