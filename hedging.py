@@ -8,6 +8,15 @@ Puts only, model-priced with options.py (European Black-Scholes, fitted smile). 
     top-up    SPY 95/90 put spread on 50% of exposure when a portfolio trigger fires, expiry after next; not rolled
     stock     95/85 put spread on the full position for a holding with weight >= 7% and at-risk score >= 0.25,
               checked at each monthly rebalance
+Optional call overwrite (`overwrite_ratio` > 0; backtest.FULL_STRATEGIES "Hedged: long-dated puts + call overwrite"):
+    overwrite  at each monthly rebalance, for every holding at >= overwrite_min_weight: sell the next-monthly call
+              nearest overwrite_delta (~0.25) and buy one overwrite_cap (10%) higher (a call spread, so the short
+              gamma and the loss in a rally are capped) on overwrite_ratio of the shares, whole contracts. The
+              credit counts against the premium budget (it pays for puts). Bought back: at the roll; if the stock
+              is within overwrite_pin_band of the short strike with overwrite_pin_days or fewer left (pin risk);
+              if a trim or sale leaves fewer shares than the calls cover. Bid-ask: overwrite_half_spread of premium
+              per side (real 103–115% stock calls, DoltHub 2020–26: median bid-ask 23% of mid), not half_spread.
+    shortcut: European, cash-settled at expiry (no early assignment before ex-dividend dates).
 Any long put more than 10% in the money is sold and a new one bought at the layer's moneyness (same expiry).
 Budget: rolling 12-month premium + costs <= 3% of total value on the purchase day (single stocks <= 1%); payoffs
 do not refill it. Top-ups and stock spreads leave room for the next base roll, so the base layer is cut last.
@@ -110,10 +119,18 @@ def contracts(shares, cost_per_contract, room):
     return int(max(n, 0))
 
 
-def half_spread(price, vix_close):
-    """Half the bid-ask per share and leg: a share of premium, wider when VIX is above costs.stress_vix."""
-    pct = H["half_spread_stress"] if vix_close > COSTS["stress_vix"] else H["half_spread"]
+def half_spread(price, vix_close, pct=None):
+    """Half the bid-ask per share and leg: a share of premium (pct, default half_spread), wider by
+    half_spread_stress / half_spread when VIX is above costs.stress_vix."""
+    pct = H["half_spread"] if pct is None else pct
+    if vix_close > COSTS["stress_vix"]:
+        pct *= H["half_spread_stress"] / H["half_spread"]
     return np.maximum(np.asarray(price) * pct, H["min_spread"])
+
+
+def overwrite_strike(m, target):
+    """Moneyness (strike / spot) of the call whose delta is nearest `target`, from a mark over a strike grid."""
+    return float(m["strike_grid"][np.abs(np.asarray(m["delta"]) - target).argmin()])
 
 
 def signs(strikes):
@@ -209,7 +226,7 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
         whose value is no more than the cost of closing it is left to expire (flagged `left`, no longer open)."""
         m = p["m"]
         mid = float(p["sg"] @ m["price"])
-        cost = p["shares"] * half_spread(m["price"], vix[d]).sum() + p["n"] * len(p["strikes"]) * h["commission"]
+        cost = p["shares"] * half_spread(m["price"], vix[d], p.get("spread")).sum() + p["n"] * len(p["strikes"]) * h["commission"]
         if abs(mid) * p["shares"] <= cost:
             p["left"] = True
             return 0.0
@@ -218,21 +235,23 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
         note(d, p, action, p["n"], mid, cash, cost, total)
         return cash
 
-    def buy(d, layer, ticker, mny, expiry, shares, room, total, action="Buy", kind="put", sg=None, tag=None):
+    def buy(d, layer, ticker, mny, expiry, shares, room, total, action="Buy", kind="put", sg=None, tag=None, spread=None):
         """Open a put (one moneyness), put spread (two) or, with sg=[-1], a short call on `shares` of underlying
         (or shares(mark) for Greek-based sizing), cut to the budget room. -> cash paid (negative: a credit)."""
         m = mark(ticker, d, np.array(mny) * options.spot(ticker, d), expiry, kind)
         sg = signs(mny) if sg is None else np.array(sg, float)
         mid = float(sg @ m["price"])
-        per_share = mid + half_spread(m["price"], vix[d]).sum()
+        per_share = mid + half_spread(m["price"], vix[d], spread).sum()
         shares = shares(m) if callable(shares) else shares
+        if layer == "overwrite" and per_share >= 0:  # bid-ask eats the whole credit: not worth the risk
+            return 0.0
         n = contracts(shares, 100 * per_share + len(mny) * h["commission"], room)
         if n == 0:
             return 0.0
         s["id"] += 1
         p = {"id": s["id"], "layer": layer, "ticker": ticker, "strikes": list(m["spot"] * np.array(mny)), "sg": sg,
              "kind": kind, "expiry": expiry, "n": n, "shares": 100.0 * n, "opened": d, "m": m,
-             "d0": float(sg @ m["delta"])} | (tag or {})  # d0: delta per share when bought (gamma overlay)
+             "d0": float(sg @ m["delta"]), "spread": spread} | (tag or {})  # d0: delta per share when bought (gamma overlay)
         cost = p["shares"] * (per_share - mid) + n * len(mny) * h["commission"]
         paid = p["shares"] * mid + cost
         s["pos"].append(p)
@@ -293,8 +312,13 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
         # 1. closes: stock puts on names sold, the roll, monetisation (long puts only)
         rebuy = []
         for p in [p for p in s["pos"] if not p.get("left")]:
-            if p["layer"] == "stock" and p["ticker"] not in held.index:
+            if p["layer"] in ("stock", "overwrite") and p["ticker"] not in held.index:
                 flow += close(d, p, "Close (stock sold)", total)
+            elif p["layer"] == "overwrite" and p["shares"] > held[p["ticker"]] / options.spot(p["ticker"], d):
+                flow += close(d, p, "Close (stock trimmed)", total)  # never short more calls than shares held
+            elif p["layer"] == "overwrite" and (p["expiry"] - d).days <= h["overwrite_pin_days"] \
+                    and options.spot(p["ticker"], prev) >= p["strikes"][0] * (1 - h["overwrite_pin_band"]):
+                flow += close(d, p, "Close (pin risk)", total)
             elif rebalance and (p["expiry"] < nxt or (p["expiry"] - d).days <= p.get("roll_at", -1)):
                 flow += close(d, p, "Roll" if p["layer"] != "top-up" else "Close (roll date)", total)
             elif p["kind"] == "put" and p["sg"][0] > 0 \
@@ -311,6 +335,19 @@ def keeper(days, px, unis, tlog, vix, cfg=None, sectors_at=None):
         if not s["blocked"] and len(held):
             spy = options.spot("SPY", d)
             room = h["budget"] * total - spent(d)
+
+            # 3a. call overwrite first: its credits fund this month's puts
+            if rebalance and h["overwrite_ratio"] > 0:
+                for t in held.index[held / total >= h["overwrite_min_weight"]]:
+                    if is_open("overwrite", t):
+                        continue
+                    grid = np.linspace(1.0, 1.5, 51)
+                    m = options.price(t, d, grid, (nxt - d).days, "call") | {"strike_grid": grid}
+                    k = overwrite_strike(m, h["overwrite_delta"])
+                    paid = buy(d, "overwrite", t, [k, k * (1 + h["overwrite_cap"])], nxt,
+                               h["overwrite_ratio"] * held[t] / options.spot(t, d), room, total, kind="call",
+                               sg=[-1.0, 1.0], spread=h["overwrite_half_spread"])
+                    flow, room = flow - paid, room - paid
 
             # 3. buys, base first: top-ups and stock spreads leave room for the next base roll
             if h["regime"] and rebalance:
@@ -425,6 +462,25 @@ def summary(log, daily, nav):
     pnl = log["cash"].sum() + daily["book"].iloc[-1] + ov
     return {"premium paid": paid, "received": got, "costs": log["cost"].sum(), "hedge P&L": pnl, "overlay P&L": ov,
             "cost / yr of avg value": paid / nav.mean() / years, "P&L / yr of avg value": pnl / nav.mean() / years}
+
+
+def overwrite_summary(log, book, nav):
+    """Call overwrite layer: credit taken, cash paid to buy back or settle, net P&L (cash + open value), each per
+    year of average value; and its short gamma as dollars lost per 1% stock move squared (½·Γ·(1%·S)²·...) on days
+    with <= 10 days left. -> dict (empty layer: zeros)."""
+    years = (nav.index[-1] - nav.index[0]).days / 365.25
+    lg = log[log["layer"] == "overwrite"]
+    bk = book[book["layer"] == "overwrite"] if len(book) else book
+    credit = lg.loc[lg["cash"] > 0, "cash"].sum()
+    paid = -lg.loc[lg["cash"] < 0, "cash"].sum()
+    end = bk.loc[bk["date"] == book["date"].max(), "value"].sum() if len(bk) else 0.0
+    late = bk[(bk["expiry"] - bk["date"]).dt.days <= 10] if len(bk) else bk
+    # dollar loss on a 1% move from gamma alone: ½·Γ·(0.01·S)² per position, summed per day
+    g1 = (0.5 * late["gamma"] * (0.01 * late["spot"]) ** 2).groupby(late["date"]).sum() if len(late) else pd.Series([0.0])
+    avg = nav.mean()
+    return {"positions": lg["id"].nunique(), "credit / yr": credit / avg / years, "buyback / yr": paid / avg / years,
+            "net P&L / yr": (credit - paid + end) / avg / years,
+            "worst late short gamma, $ per 1% move": float(g1.min()) if len(g1) else 0.0}
 
 
 def budget_check(log):

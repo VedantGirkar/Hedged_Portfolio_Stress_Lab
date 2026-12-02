@@ -185,3 +185,40 @@ def test_sandbox_legs_only_when_switched_on():
     h = hedging.H | {"base_legs": [], "sandbox_legs": [[1, "put", 0.9, 1, 1.0]]}
     assert hedging.legs_of(h) == [] and hedging.legs_of(h | {"use_sandbox": True}) == h["sandbox_legs"]
     assert hedging.roll_at(6, h | {"roll_left": 91}) == 91 and hedging.roll_at(1, h) == pytest.approx(15.2)
+
+
+def test_call_overwrite_sells_capped_calls_rolls_and_buys_back_on_trim_and_pin(monkeypatch):
+    days = pd.bdate_range("2024-01-01", "2024-04-30")
+    px = pd.DataFrame({"A": 100.0, "B": 100.0, "SPY": 100.0}, index=days)
+    spot = lambda t, d: 100.0 if t != "A" or d < pd.Timestamp("2024-03-08") else (124.0 if d < pd.Timestamp("2024-04-09") else 152.0)
+    monkeypatch.setattr(options, "spot", spot)
+    one = lambda x: np.atleast_1d(np.asarray(x, float))
+    # calls: price 20 × (1.5 − K/S), delta 0.5 − (K/S − 1): the 0.25-delta call is the 125% strike
+    monkeypatch.setattr(options, "price", lambda t, d, m, n, kind="put": {
+        "spot": spot(t, d), "strike": one(m) * spot(t, d), "vol": one(m) * 0 + 0.3,
+        "price": np.maximum(20 * (1.5 - one(m)), 0), "delta": np.maximum(0.5 - (one(m) - 1), 0),
+        "gamma": one(m) * 0 + 0.01, "vega": one(m) * 0, "theta": one(m) * 0})
+    _, trade, out = hedging.keeper(days, px, {days[0]: pd.DataFrame({"ticker": ["A", "B"]})}, [],
+                                   pd.Series(15.0, index=days),
+                                   {"base_ratio": 0.0, "stock_min_weight": 1.0, "overwrite_ratio": 0.5})
+    vals = pd.Series({"A": 100_000.0, "B": 40_000.0})  # A 10% of 1M (overwritten), B 4% (not)
+    trade(pd.Timestamp("2024-01-12"), 860_000.0, vals, True)
+    trade(pd.Timestamp("2024-02-09"), 860_000.0, vals, True)  # roll: Feb calls closed, Mar calls sold
+    trade(pd.Timestamp("2024-02-14"), 860_000.0, pd.Series({"A": 30_000.0, "B": 40_000.0}), False)  # 300 < 500
+    trade(pd.Timestamp("2024-02-15"), 860_000.0, vals, False)  # nothing open, not a rebalance: no new calls
+    log = pd.DataFrame(out["log"])
+    assert (log["ticker"] == "A").all()
+    first = log.iloc[0]
+    assert (first["action"], first["layer"], first["contracts"]) == ("Buy", "overwrite", 5)  # 50% of 1,000 shares
+    assert (first["strike"], first["short"]) == pytest.approx((125.0, 137.5))
+    # credit 20×0.25 − 20×0.125 = 2.5 a share, less 12% bid-ask per leg on 5.0 and 2.5, less commissions
+    assert first["cash"] == pytest.approx(500 * (2.5 - 0.12 * 7.5) - 5 * 2 * 0.65)
+    assert list(log["action"]) == ["Buy", "Roll", "Buy", "Close (stock trimmed)"]
+    # Mar 8 rebalance at spot 124: short strike 155, April expiry. Apr 9 close 152 is within 2% of 155 and on
+    # Apr 10 only 9 days are left: bought back (pin risk); Apr 3 (16 days left) is too early
+    trade(pd.Timestamp("2024-03-08"), 860_000.0, pd.Series({"A": 124_000.0, "B": 40_000.0}), True)
+    trade(pd.Timestamp("2024-04-03"), 860_000.0, pd.Series({"A": 124_000.0, "B": 40_000.0}), False)
+    trade(pd.Timestamp("2024-04-10"), 860_000.0, pd.Series({"A": 152_000.0, "B": 40_000.0}), False)
+    log = pd.DataFrame(out["log"])
+    assert list(log["action"].iloc[-2:]) == ["Buy", "Close (pin risk)"]
+    assert log["strike"].iloc[-2] == pytest.approx(155.0) and log["cash"].iloc[-1] < 0  # buying back costs cash

@@ -384,6 +384,25 @@ New strategy "Hedged: long-dated puts + call overwrite", added beside the others
   parity, 126d, DD −10%, puts 100% every year; base strike 90% for 2021–22, 95% from 2023 (one 0.10% switch
   cost). Sensitivity is flat except the optimiser (risk parity 0.66 Calmar vs HRP 0.56). Stress presets: hedged
   beats unhedged on max drawdown in 82% of 22 runs (was 17 of 22, 77%).
+- Step 3 done 2026-12-02: hedging.py layer "overwrite" ([hedging] overwrite_*; off by default) and strategy
+  "Hedged: long-dated puts + call overwrite" (overwrite_ratio 0.5). Short call = next-monthly call nearest 0.25
+  delta (median strike 105%), cap call 10% above; buy-back at the roll, on pin risk (≤10 days, within 2% of the
+  short strike) and when a trim leaves fewer shares than covered; skipped when bid-ask eats the credit. Bid-ask
+  12% of premium per side (overwrite_half_spread), not the book's 3%: the overwritten names' real 102–110% calls
+  have a median half-spread of 15.4% (PEP 29%, JNJ 21%, WMT 12%; all names 7.7%), so 12% is generous.
+  Result (2018 start, single run; long-dated puts = 14.14% / 0.796 / −21.33% / −1.09%):
+  | Variant | CAGR | Sharpe | Max DD | Hedge P&L/yr | Overwrite credit / buyback / net per yr |
+  | 0.25 delta, pin rule (as built) | 14.06% | 0.801 | −20.97% | −1.89% | 0.98 / 1.47 / −0.50% |
+  | 0.25 delta, no pin buyback | 13.46% | 0.769 | −20.87% | −2.10% | 0.98 / 1.62 / −0.66% |
+  | 0.15 delta | 15.04% | 0.855 | −20.95% | −0.94% | 0.75 / 0.79 / −0.05% |
+  | 0.15 delta, no pin | 14.84% | 0.841 | −20.93% | −1.04% | 0.75 / 0.76 / −0.02% |
+  | 0.15 delta, no pin, 25% of shares | 14.45% | 0.815 | −21.05% | −1.15% | 0.32 / 0.32 / 0.00% |
+  Verdict: the overwrite layer itself never makes money (best −0.02%/yr): premium in ≈ rally payouts + bid-ask.
+  Risk parity's 7%+ names are low-vol defensives (WMT, T, PEP, PM, BRK.B, AEP, JNJ) with thin premiums and wide
+  spreads; 2024–26 rallies (WMT) cost −$32k / −$18k / −$27k. The 0.15-delta run's higher CAGR comes with ~0 layer
+  P&L, so it is trigger-timing noise, not the calls. Not promoted. Budget note: max budget used reads 3.10%
+  because credits that funded puts drop out of the rolling 12-month window while the puts stay in it; no single
+  purchase exceeded the room it had.
 - Data limits: DoltHub from Jan 2020 only (2018–19 modelled), ~11 strikes per expiry, many names list monthly expiries
   only; no earnings dates; real stock calls are American (early assignment before ex-dividend), the pricer is European.
 

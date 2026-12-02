@@ -1451,8 +1451,8 @@ with tab_hedge:
                 for k, r in by_layer.iterrows()) + "</table>")
 
     LAYER_COLOR = {"base": T["core"], "top-up": T["down"], "stock": T["standby"], "sector": T["up"],
-                   "collar": T["muted"], "SPY overlay": T["ink"]}
-    LAYERS = ["base", "top-up", "stock", "sector", "collar"]
+                   "collar": T["muted"], "overwrite": T["muted"], "SPY overlay": T["ink"]}
+    LAYERS = ["base", "top-up", "stock", "sector", "collar", "overwrite"]
     in_sample = {k: v for k, v in stress.HISTORY.items() if pd.Timestamp(v[0]) >= navs.index[0]}
 
     # 2. hedge P&L by year or by market episode
