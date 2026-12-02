@@ -544,12 +544,13 @@ with tab_set:
 OPTS = list(portfolio.OPTIMISERS)
 
 # ---------- Universe tab ----------
-with tab_uni:
+@st.fragment  # changing the year reruns only this tab, not the whole dashboard
+def universe_tab():
     start = data.CFG["dates"]["start"]
     unis = frozen_universes(start, FILES)
     if not unis:
         st.info("No universe has been built for this start date yet. Run `uv run universe.py`, then reload.")
-        st.stop()
+        return
 
     years = list(unis)
     year = st.segmented_control("Selection year", years, default=years[0], key="year") or years[0]
@@ -790,6 +791,10 @@ with tab_uni:
             for reason, n in counts.items()) + "</table>")
 
 # ---------- Performance tab ----------
+with tab_uni:
+    universe_tab()
+
+
 with tab_bt:  # the backtest method in plain words, for investors; every number is read from the same runs as Performance
     navs, table, trades, extra = backtest_runs(START, VERSION)
     FULL, TRIG_V, SPY = extra["full_variant"], extra["trigger_variant"], "SPY buy & hold"
