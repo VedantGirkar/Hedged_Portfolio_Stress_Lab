@@ -307,7 +307,7 @@ One project, built in layers. Every phase **uses the output of the phase before 
 
 Phase 6 only needs Phase 1, so it can be built alongside 4–5 if wanted; it joins the main line in Phase 7.
 
-### Next: stock call overwrite (branch `stock-call-overwrite`, planned 2026-12-01)
+### Done: stock call overwrite (branch `stock-call-overwrite`, 2026-12-01 to 12-02; tested and not promoted, see the verdict below)
 New strategy "Hedged: long-dated puts + call overwrite", added beside the others; promote only if it wins walk-forward.
 - Base unchanged (long-dated SPY puts). On each 2nd-Friday rebalance, for every holding at ≥ 7% weight: sell ~1-month
   ~0.25-delta calls on 50% of its shares (whole contracts), buy a cap call ~10% above the short strike (call spread =
