@@ -366,7 +366,16 @@ def stress_days(sp):
 
 @st.cache_data
 def option_model(version):
-    """Cached chains -> (fit, per-smile fit, per-put model errors). `version` = options.py / config / chain count."""
+    """Cached chains -> (fit, per-smile fit, per-put model errors). `version` = options.py / config / chain count.
+    Saved on disk too (cache.py, ~30 s to compute), keyed by the engine inputs and the chain files.
+    shortcut: cache.inputs also covers backtest-only code, so an edit there recomputes this once; fine as is."""
+    files = sorted(options.CHAINS.glob("*.parquet")) if options.CHAINS.exists() else []
+    k = cache.key(cache.inputs(data.CFG["dates"]["start"]),
+                  [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in files])
+    return cache.load_or_run("option_model", k, _option_model)
+
+
+def _option_model():
     df = options.chains()
     if df.empty:
         return None
