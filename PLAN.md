@@ -315,7 +315,9 @@ New strategy "Hedged: long-dated puts + call overwrite", added beside the others
 - Pin rule: buy the spread back if spot is within 2% of the short strike with ≤ 10 days left. Rally through the strike:
   close at the next roll, no roll up-and-out. A trim below the covered shares buys the extra calls back the same day.
 - Report: net credit / yr, payout on the calls, short gamma in the last 10 days, CAGR / Sharpe / max DD / hedge P&L vs
-  long-dated puts. Pass bar: hedge P&L better than −0.84 %/yr and CAGR ≥ 15.07 % with max DD no worse than −19.8 %.
+  long-dated puts. Pass bar (re-based 2026-12-02 on the new pricer): hedge P&L better than −1.09 %/yr and CAGR
+  ≥ 14.14 % with max DD no worse than −21.3 %. Because of trigger-timing noise (below), also require it to win the
+  walk-forward, not just the 2018 single run.
 - Steps: (1) download calls (`uv run options.py --calls`, data/chains/calls/, every month, SPY + held names, all
   listed expiries) — done in code, user runs it; (2) fit a call smile (today calls reuse the put smile); (3) short-call
   legs in hedging.py; (4) strategy + dashboard; (5) walk-forward.
@@ -360,6 +362,23 @@ New strategy "Hedged: long-dated puts + call overwrite", added beside the others
   SPY 103–107% −26.5% -> −3.5% (28%), 107–115% −58% -> −15% (45%), vol error < 0.5 pt in every band;
   stocks 103–107% −3% -> +1% (23%), 107–115% −10% -> +9% (39%), >115% −23% -> +40% (pennies; not traded).
   Alternatives tested on SPY: trailing 3/6/12-month medians (−15 to −18%).
+- Backtests rerun 2026-12-02, old pricer (main) vs new (this branch), same data, 2018 start:
+  | Strategy | CAGR | Max DD | Hedge P&L/yr |
+  | Hedged: fixed puts | 13.81 -> 13.83 | −20.20 -> −20.81 | −1.61 -> −1.60 |
+  | + delta hedge | 12.16 -> 12.14 | −19.31 -> −19.13 | −3.38 -> −3.38 |
+  | + gamma scalp | 13.24 -> 13.16 | −24.37 -> −24.26 | −1.87 -> −1.85 |
+  | regime puts | 13.91 -> 13.91 | −22.67 -> −22.95 | −1.87 -> −1.69 |
+  | long-dated puts | 15.07 -> 14.14 | −19.81 -> −21.33 | −0.84 -> −1.09 |
+  | diagonal puts | 13.54 -> 14.31 | −27.48 -> −28.12 | −1.63 -> −0.92 |
+  | Collar (comparison) | 12.2 -> 12.1 | −19.6 -> −19.7 | −3.4 -> −3.0 |
+  Unhedged strategies unchanged. Long-dated puts: the whole −0.9 pt CAGR comes from the call wing pricing its
+  in-the-money 6-month puts (after a >10% fall) 2–4% lower; with the wing off it is 15.04%. Against 590 real ITM SPY
+  put quotes both are 2–5% too cheap (American early exercise), the wing slightly less so (−3.9% vs −5.5% at
+  102–105%), same at VIX > 30 (−1.2% vs −1.3%): the new price is the better one. Mechanism: the lower marks fired
+  the 3-day −5% trigger on 2020-03-09 instead of 03-12, then de-risk / re-entry days differ (Mar 2020, Aug–Oct
+  2022) and the NAV gap compounds to −6.7% by 2026. So single-run CAGRs carry ~±1 pt of trigger-timing noise;
+  rank strategies on the walk-forward. Walk-forward and stress presets not rerun (user runs `uv run validate.py`
+  ~30 min, `uv run stress.py`).
 - Data limits: DoltHub from Jan 2020 only (2018–19 modelled), ~11 strikes per expiry, many names list monthly expiries
   only; no earnings dates; real stock calls are American (early assignment before ex-dividend), the pricer is European.
 
