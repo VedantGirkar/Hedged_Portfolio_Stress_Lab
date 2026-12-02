@@ -591,7 +591,8 @@ def universe_tab():
 
     # treemap of the 100
     st.markdown("<h2>The 100 stocks, grouped by sector</h2><p class='lede'>Each sector gets an equal number of "
-                "slots, filled with its most traded stocks. Box size shows trading volume; gold boxes are the "
+                "slots, filled with its most traded stocks. Box size grows with trading volume (square root, so the smaller "
+                "names stay readable); gold boxes are the "
                 "core holdings, one from each group of stocks that tend to move together.</p>",
                 unsafe_allow_html=True)
     sectors = sorted(uni["sector"].unique())
@@ -1798,7 +1799,9 @@ with tab_hedge:
                    hovertemplate="%{x|%d %b %Y}  $%{y:,.0f}<extra>paid</extra>"),
         go.Scatter(x=got.index, y=got + hdaily["book"], name="Received + open puts", line=dict(color=T["up"], width=1.8),
                    hovertemplate="%{x|%d %b %Y}  $%{y:,.0f}<extra>received + book</extra>"),
-        go.Scatter(x=got.index, y=got + hdaily["book"] - paid, name="Net hedge P&L", line=dict(color=T["core"], width=2.4),
+        go.Scatter(x=got.index, y=got + hdaily["book"] - paid,
+                   name="Net option P&L" + (" (SPY overlay not included)" if hs["overlay P&L"] else ""),
+                   line=dict(color=T["core"], width=2.4),
                    hovertemplate="%{x|%d %b %Y}  $%{y:,.0f}<extra>net</extra>")])
     fig.update_yaxes(tickprefix="$")
     show(fig, 380)
@@ -2067,7 +2070,8 @@ with tab_hedge:
     for _, r in ob.iterrows():
         T_ = max((r["expiry"] - dd_).days, 1) / 365
         rr, qq = options.rate(dd_), options.div_yield(r["ticker"], dd_)
-        for k_, vol_, sg in [(r["strike"], r["vol"], r["sign"]), (r["short"], r["short_vol"], -1.0)]:
+        # second leg has the opposite sign: short put of a put spread, long call of the overwrite's call spread
+        for k_, vol_, sg in [(r["strike"], r["vol"], r["sign"]), (r["short"], r["short_vol"], -r["sign"])]:
             if np.isnan(k_):
                 continue
             S_ = r["spot"] * (1 + moves)
@@ -2090,7 +2094,7 @@ with tab_hedge:
     pay = {}
     for _, r in ob.iterrows():
         S_ = r["spot"] * (1 + xs)
-        legs = [(r["strike"], r["sign"], r["kind"]), (r["short"], -1.0, "put")]
+        legs = [(r["strike"], r["sign"], r["kind"]), (r["short"], -r["sign"], r["kind"])]
         v = sum(sg * np.maximum(k_ - S_ if kd == "put" else S_ - k_, 0.0) for k_, sg, kd in legs if not np.isnan(k_))
         pay[r["layer"]] = pay.get(r["layer"], 0.0) + r["shares"] * v - r["value"]
     fig = go.Figure([go.Scatter(x=xs, y=y, name=k, line=dict(width=1.4, dash="dot"),
@@ -2450,7 +2454,8 @@ with tab_stress:
         "semiconductors, the 10-year Treasury yield and the US dollar; every universe name follows its betas to them "
         "(504 days before the injection day) plus its own noise. Option prices see the shocked market, and the cash "
         f"and option rates move with the yield. After the stress the market climbs back over {stress.S['recovery']} "
-        "trading days. Max drawdown and recovery are measured from the value on the injection day; hedge P&L is over "
+        "trading days. Max drawdown is the worst fall from a previous high during the run; recovery is measured from "
+        "the value on the injection day; hedge P&L is over "
         "the stress days, as a share of that value. Stock betas to rates and the dollar are rough (two years of daily "
         "data).</p>", unsafe_allow_html=True)
     saved_ = stress.OUT / "holdings.parquet"

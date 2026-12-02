@@ -388,7 +388,7 @@ def run_path(extra, base, sp, seed, spread=False):
 
 
 def summary(nav, n, spy, flog, hedge=None, book0=0.0):
-    """Path from T (nav[0]) with n stress days. Max drawdown from the value on T; recovery = trading days from T
+    """Path from T (nav[0]) with n stress days. Max drawdown from the running peak; recovery = trading days from T
     until the value is back to it after the trough (NaN: not within the path); hedge P&L over the stress days."""
     dd = nav / nav.cummax() - 1
     trough = dd.idxmin()
