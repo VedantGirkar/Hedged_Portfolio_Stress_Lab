@@ -823,11 +823,17 @@ with tab_bt:  # the backtest method in plain words, for investors; every number 
     st.markdown("<h2>Building the strategy one layer at a time</h2>", unsafe_allow_html=True)
     st.markdown("<p class='lede'>Every row is the same engine on the same days. Each layer adds one idea, so you can "
                 "see what it adds and what it costs.</p>", unsafe_allow_html=True)
+    hlog_, _, hdaily_ = extra["hedge_runs"][FULL]
+    hs = hedging.summary(hlog_, hdaily_, navs[FULL])
+    held_end = hs["hedge P&L"] - hs["received"] + hs["premium paid"] - hs["overlay P&L"]  # puts still open at the end
     ladder = [(SPY, "The market: 100% SPY, bought once"),
               ("Core 10 buy & hold", "The 10 starting stocks, equal weight, never traded"),
               (MAIN, f"Up to {portfolio.P['target_holdings']} stocks, chosen monthly, weighted by {MAIN.lower()}"),
               (TRIG_V, "+ emergency rules: rebalance on sharp falls, cash on a drawdown, tighter caps when VIX spikes"),
-              (FULL, "+ insurance: SPY puts always on, more bought when a warning fires")]
+              (FULL, "+ insurance: SPY puts always on, more bought when a warning fires.<br>"
+                     f"<span class='muted'>Premium paid ${hs['premium paid'] / 1e3:,.0f}k, got back "
+                     f"${hs['received'] / 1e3:,.0f}k, still held ${held_end / 1e3:,.0f}k: net cost "
+                     f"${-hs['hedge P&L'] / 1e3:,.0f}k ({pct(-hs['P&L / yr of avg value'], False)} a year)</span>")]
     cols = {"CAGR": pct, "Max drawdown": pct, "Sharpe": lambda x: f"{x:.2f}", "Final value": lambda x: f"${x / 1e6:.2f}M"}
     st.html("<table class='tbl'><tr><th>Strategy</th><th>What it adds</th>"
             + "".join(f"<th class='num'>{c}</th>" for c in cols) + "</tr>"
@@ -835,8 +841,7 @@ with tab_bt:  # the backtest method in plain words, for investors; every number 
                       "</td>" + "".join(f"<td class='num'>{f(table.at[k, c])}</td>" for c, f in cols.items()) + "</tr>"
                       for k, why in ladder if k in table.index) + "</table>")
     st.html(f"<p class='note'>{long_date(d0)} to {long_date(d1)}. Costs already taken out: "
-            f"${table.at[FULL, 'Costs paid']:,.0f} of trading costs for “{FULL}”, and insurance cost "
-            f"{pct(table.at[FULL, 'Hedge cost / yr'], False)} of value a year before its payoffs.</p>")
+            f"${table.at[FULL, 'Costs paid']:,.0f} of trading and option costs for “{FULL}”, and the premium above.</p>")
 
     lad = [k for k, _ in ladder if k in table.index and k != SPY]  # the layers; SPY is a lone reference point
 
@@ -856,6 +861,31 @@ with tab_bt:  # the backtest method in plain words, for investors; every number 
     show(fig, 420)
     st.html("<p class='note'>Up is more return, right is a smaller worst fall. Picking and weighting the stocks moves up "
             "and right; the rules and the insurance then give back some return to move further right.</p>")
+
+    st.markdown("<h3>Why the protected versions earn less</h3>", unsafe_allow_html=True)
+    lift = lambda a, b, c: table.at[a, c] - table.at[b, c]  # noqa: E731
+    st.markdown(
+        f"<p class='lede'>Protection is paid for every year but only pays out in a fall. The <b>emergency rules</b> "
+        f"gave up {lift(MAIN, TRIG_V, 'CAGR') * 100:.1f} points a year of return (selling into falls, cash waiting to buy "
+        f"back) to cut the worst fall from {pct(-table.at[MAIN, 'Max drawdown'], False)} to "
+        f"{pct(-table.at[TRIG_V, 'Max drawdown'], False)}. The <b>puts</b> gave up "
+        f"another {lift(TRIG_V, FULL, 'CAGR') * 100:.1f} points a year, close to their net cost of "
+        f"{pct(-hs['P&L / yr of avg value'], False)} a year, to cut it further to "
+        f"{pct(-table.at[FULL, 'Max drawdown'], False)}. Like home insurance, most years the premium is simply "
+        "spent; the chart shows the year it paid back.</p>", unsafe_allow_html=True)
+    yr = hlog_.assign(year=pd.to_datetime(hlog_["date"]).dt.year).groupby("year")["cash"]
+    paid_y, got_y = yr.apply(lambda c: -c[c < 0].sum()), yr.apply(lambda c: c[c > 0].sum())
+    fig = go.Figure([go.Bar(x=paid_y.index, y=paid_y, name="Premium paid", marker=dict(color=T["down"]),
+                            hovertemplate="%{x}: paid $%{y:,.0f}<extra></extra>"),
+                     go.Bar(x=got_y.index, y=got_y, name="Got back (puts sold or paid out)", marker=dict(color=T["up"]),
+                            hovertemplate="%{x}: got back $%{y:,.0f}<extra></extra>")])
+    fig.update_layout(barmode="group")
+    fig.update_xaxes(type="category")
+    fig.update_yaxes(tickprefix="$")
+    show(fig, 340)
+    st.html(f"<p class='note'>Option cash flows of “{FULL}” each calendar year, after bid-ask spreads and commissions"
+            f"{f', to {long_date(d1)}' if d1.month < 12 else ''}. Puts still open at the end are worth "
+            f"${held_end:,.0f}.</p>")
 
     st.markdown("<h2>Checks the engine passes</h2>", unsafe_allow_html=True)
     ref = backtest.spy_from_dividends(navs.index)
