@@ -60,6 +60,7 @@ button:focus-visible, [role="tab"]:focus-visible { outline: 2px solid var(--core
           border-bottom: 1px solid var(--rule); position: sticky; top: 0; background: var(--bg); }
 .tbl td { padding: 0.55rem 0.6rem; border-bottom: 1px solid var(--rule); color: var(--ink); white-space: nowrap; }
 .tbl .num { text-align: right; }
+.tbl th + th, .tbl td + td { border-left: 1px solid var(--rule); }
 .tbl tr.core td:first-child { box-shadow: inset 3px 0 0 var(--core); }
 .tbl td.tk { font-weight: 700; }
 .bar { display: inline-block; width: 64px; height: 6px; border-radius: 3px; background: var(--rule); vertical-align: middle; margin-right: 0.5rem; }
