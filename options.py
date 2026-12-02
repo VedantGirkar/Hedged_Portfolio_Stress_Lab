@@ -332,15 +332,15 @@ def download():
 
 def download_calls():
     """Calls for SPY and every held name, EVERY month, on the same day as the puts, all listed expiries (DoltHub
-    keeps ~11 strikes per expiry, and many names lack SPY's weekly expiry). Batches of 10 names keep a query under
+    keeps ~11 strikes per expiry, and many names lack SPY's weekly expiry). Batches of 5 names keep a query under
     the 1,000-row cap. Resumable: cached per name, so a stopped run picks up where it left off."""
     plan = sample_plan()
     for i, (f, cands) in enumerate(plan):
         day, _ = spy_day(cands)
         if day is not None:
             names = ["SPY"] + keep_names(day)
-            for j in range(0, len(names), 10):
-                fetch_chains(day, names[j:j + 10], kind="Call")
+            for j in range(0, len(names), 5):
+                fetch_chains(day, names[j:j + 5], kind="Call")
         print(f"\r{i + 1}/{len(plan)} months", end="", flush=True)
     print()
 
