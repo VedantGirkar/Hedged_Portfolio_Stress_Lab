@@ -1,0 +1,45 @@
+/* Shared by every interface. Colours come from theme.ts as CSS variables (--page, --card, --ink, --F ...). */
+*, *::before, *::after { box-sizing: border-box; }
+html { color-scheme: light; }
+html[data-theme="dark"] { color-scheme: dark; }
+body { margin: 0; background: var(--page); color: var(--ink); -webkit-font-smoothing: antialiased; }
+html[data-ui="desk"] body { font: 14px/1.45 "IBM Plex Sans Condensed", system-ui, sans-serif; --mono: "IBM Plex Mono", ui-monospace, monospace; }
+html[data-ui="workspace"] body { font: 14px/1.5 Geist, system-ui, sans-serif; --mono: "Geist Mono", ui-monospace, monospace; }
+a { color: var(--F); }
+:focus-visible { outline: 2px solid var(--F); outline-offset: 2px; }
+code { font-family: var(--mono); font-size: 0.92em; }
+
+/* text in the gain / loss colours: mixed with ink so it stays readable on the page */
+.up { color: color-mix(in srgb, var(--up) 80%, var(--ink)); }
+.down { color: color-mix(in srgb, var(--down) 80%, var(--ink)); }
+.c-F { color: var(--F); } .c-U { color: var(--U); } .c-B { color: var(--B); }
+b.c-F { color: color-mix(in srgb, var(--F) 75%, var(--ink)); }
+
+.lede, .note { color: var(--muted); max-width: 92ch; }
+.note { font-size: 12.5px; margin: 6px 0 0; }
+.story .big { font-size: 17px; line-height: 1.5; margin: 0 0 8px; max-width: 110ch; }
+
+.tools { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 0 0 6px; }
+.tools .count { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+.pick { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.pick select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 3px; min-height: 28px; padding: 0 6px; max-width: 280px; }
+.toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.toggle input { accent-color: var(--F); width: 15px; height: 15px; margin: 0; }
+
+.tbl-wrap { overflow: auto; }
+.tbl { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.tbl th { position: sticky; top: 0; background: var(--card); color: var(--muted); font-weight: 500; text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+.tbl td { padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+.tbl .num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.tbl tbody tr:hover td { background: color-mix(in srgb, var(--F) 7%, transparent); }
+
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+
+.ui-choice { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ui-choice button { text-align: left; font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 4px; padding: 12px 14px; cursor: pointer; display: grid; gap: 4px; }
+.ui-choice button span { color: var(--muted); font-size: 13px; }
+.ui-choice button:disabled { opacity: 0.55; cursor: not-allowed; }
+.ui-choice button.on { border-color: var(--F); box-shadow: inset 0 0 0 1px var(--F); }
+@media (max-width: 700px) { .ui-choice { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }

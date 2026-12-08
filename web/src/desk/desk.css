@@ -1,0 +1,32 @@
+/* Desk: edge-to-edge panels on a 12-column grid, a key row for the 11 sections, a status bar. */
+.d-app { min-height: 100vh; padding-bottom: 36px; }
+.d-top { display: flex; align-items: center; gap: 14px; padding: 8px 12px; border-bottom: 1px solid var(--rule); background: var(--card); position: sticky; top: 0; z-index: 5; }
+.d-brand { font-weight: 600; font-size: 15px; letter-spacing: 0.01em; }
+.d-cmd { flex: 1 1 320px; max-width: 560px; display: flex; justify-content: space-between; align-items: center; border: 1px solid var(--rule); background: var(--page); border-radius: 3px; min-height: 32px; padding: 0 10px; color: var(--muted); cursor: text; font: inherit; }
+kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--rule); border-radius: 3px; padding: 0 5px; color: var(--muted); }
+.d-meta { color: var(--muted); font-family: var(--mono); font-size: 12px; margin-left: auto; white-space: nowrap; }
+.d-btn { font: inherit; font-size: 12.5px; color: var(--ink); background: var(--page); border: 1px solid var(--rule); border-radius: 3px; min-height: 30px; padding: 0 10px; cursor: pointer; }
+.d-keys { display: flex; gap: 2px; overflow-x: auto; padding: 4px 8px; border-bottom: 1px solid var(--rule); background: var(--card); }
+.d-key { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; min-height: 30px; text-decoration: none; color: var(--muted); border-radius: 3px; white-space: nowrap; font-size: 13.5px; }
+.d-key:hover { color: var(--ink); background: var(--page); }
+.d-key.on { background: var(--F); color: var(--card); }
+.d-key.on kbd { color: var(--card); border-color: color-mix(in srgb, var(--card) 60%, transparent); }
+.d-banner { margin: 6px 8px 0; padding: 8px 12px; border: 1px solid var(--rule); border-left: 3px solid var(--warn); background: var(--card); font-size: 13px; }
+.d-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; padding: 6px 8px; }
+.d-panel { background: var(--card); border: 1px solid var(--rule); border-radius: 3px; padding: 8px 10px 10px; min-width: 0; scroll-margin-top: 92px; }
+.d-panel.s12 { grid-column: span 12; } .d-panel.s8 { grid-column: span 8; } .d-panel.s6 { grid-column: span 6; } .d-panel.s4 { grid-column: span 4; }
+.d-ph { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0 0 2px; }
+.d-ph h2 { font-size: 14px; font-weight: 600; margin: 0; }
+.d-panel .lede { font-size: 12.5px; margin: 0 0 6px; }
+.d-status { position: fixed; bottom: 0; left: 0; right: 0; background: var(--card); border-top: 1px solid var(--rule); padding: 7px 12px; font-family: var(--mono); font-size: 12px; color: var(--muted); z-index: 5; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.d-status b { color: var(--ink); font-weight: 500; }
+.d-scrim { position: fixed; inset: 0; background: color-mix(in srgb, var(--page) 60%, transparent); z-index: 20; display: grid; place-items: start center; padding-top: 12vh; }
+.d-palette { width: min(620px, 94vw); background: var(--card); border: 1px solid var(--rule); border-radius: 4px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.25); overflow: hidden; }
+.d-palette input { width: 100%; font: inherit; font-size: 15px; color: var(--ink); background: transparent; border: 0; border-bottom: 1px solid var(--rule); padding: 12px 14px; outline: none; }
+.d-palette ul { list-style: none; margin: 0; padding: 4px; max-height: 50vh; overflow: auto; }
+.d-palette li { display: flex; justify-content: space-between; padding: 7px 10px; border-radius: 3px; cursor: pointer; }
+.d-palette li span { color: var(--muted); font-size: 12px; }
+.d-palette li.on { background: color-mix(in srgb, var(--F) 14%, transparent); }
+.d-palette li.empty { color: var(--muted); cursor: default; }
+@media (max-width: 1100px) { .d-panel.s8, .d-panel.s6, .d-panel.s4 { grid-column: span 12; } }
+@media (max-width: 700px) { .d-meta { display: none; } .d-cmd span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }

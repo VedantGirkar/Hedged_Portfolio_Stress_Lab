@@ -24,6 +24,17 @@ uv run validate.py      # walk-forward: 48 settings × the full history (~30 min
 uv run streamlit run app.py
 ```
 
+**New interface (Desk, being built):** a React front end over an HTTP API on the same engine. The Classic
+Streamlit app stays as it is; each app's Settings has buttons to switch.
+
+```bash
+cd web && npm install && npm run build && cd ..
+uv run uvicorn api:app --port 8000    # API + the built front end: http://localhost:8000
+```
+
+While working on `web/`, run `npm run dev` in `web/` too (http://localhost:5173, live reload; it calls the API on 8000).
+So far Desk has Settings (interface choice) and Performance; the other sections link to Classic.
+
 **Another start date:** prefix any script with `START=YYYY-MM-DD` (e.g. `START=2020-01-02 uv run backtest.py`
 builds that start's universes and runs it); the dashboard's *Start date* box lists every start built so far. Saved
 stress and walk-forward results show only for the start they were run on. Starts before 2018 need

@@ -1,4 +1,6 @@
 """Dashboard. Run: uv run streamlit run app.py"""
+import os
+
 import numpy as np
 import pandas as pd
 import plotly.figure_factory as ff
@@ -19,6 +21,7 @@ import sandbox
 import stress
 import universe
 import validate
+import views
 
 st.set_page_config(page_title="Portfolio Stress Testing lab", layout="wide")
 
@@ -405,9 +408,7 @@ def shown(name, main=MAIN_LINES):
     return True if name in main else "legendonly"
 
 
-def strategies(extra):
-    """Every strategy with daily weights, the fixed-puts strategy first: the hedged ones, the triggered one, the optimisers."""
-    return [*extra["full_strategies"], extra["trigger_variant"], *OPTS]
+strategies = views.strategies
 
 
 # ---------- Settings tab ----------
@@ -495,6 +496,13 @@ def clear_saved():
 
 
 with tab_set:
+    # the new interfaces (web/, served by `uv run uvicorn api:app --port 8000`); WEB_URL when they run elsewhere
+    web = os.environ.get("WEB_URL", "http://localhost:8000")
+    st.markdown("<h2>Interface</h2><p class='lede'>Pick how the dashboard looks. Every interface shows the same numbers "
+                "from the same runs. This one is Classic.</p>", unsafe_allow_html=True)
+    ui_a, ui_b, _ = st.columns([1, 1, 4])
+    ui_a.link_button("Desk", f"{web}/?ui=desk#settings", help="Every panel on one screen, one crosshair, ⌘K to jump anywhere")
+    ui_b.link_button("Workspace", f"{web}/?ui=workspace#settings", disabled=True, help="Being built")
     st.markdown("<h2>Settings</h2><p class='lede'>Change the portfolio rules, triggers and hedges, then run. Every "
                 "strategy is recomputed with them, and every tab (Performance, Portfolio, Risk, Frontiers, Hedging and "
                 "the stress builder) shows the new results. The first run of a new combination takes about 75 s, then "
@@ -1041,9 +1049,8 @@ with tab_perf:
     show(fig, 380)
 
     # trigger timeline
-    TT = backtest.TRIG | extra["trig"]
-    spans_ = backtest.trigger_spans(tl.to_dict("records"), navs.index, TT["derisk"])
-    vix_hi = extra["vix"].shift().reindex(navs.index) > TT["vix"]  # the caps on a fill day read the decision day's VIX
+    spans_, TT = views.defence(navs, extra)
+    vix_hi = spans_["vix_hi"]
     st.markdown(f"<h2>When the “{FULL}” was defensive</h2><p class='lede'>Each lane is one kind of defence, on the "
                 "days it was in force (fill dates). Tight caps run from a VIX or volatility trigger until both are calm "
                 "again; the cash lane's height is the share of the stocks moved to cash after a drawdown, bought back in "
@@ -1089,11 +1096,7 @@ with tab_perf:
     st.markdown(f"<h2>The worst drawdowns, taken apart</h2><p class='lede'>The five deepest falls of the "
                 f"“{FULL}”: how long it took to hit bottom and how long to climb back to the old peak, with SPY over "
                 "the same days.</p>", unsafe_allow_html=True)
-    eps = backtest.drawdown_episodes(navs[FULL])
-    spy_nav = navs["SPY buy & hold"]
-    eps["spy_fall"] = [spy_nav[t_] / spy_nav[p_] - 1 for p_, t_ in zip(eps["peak"], eps["trough"])]
-    eps["spy_dd"] = [backtest.drawdown(spy_nav.loc[p_:(r_ if pd.notna(r_) else spy_nav.index[-1])]).min()
-                     for p_, r_ in zip(eps["peak"], eps["recovered"])]
+    eps = views.episodes(navs, FULL)
     ep_lab = [f"{p_:%b %Y} ({pct(d_)})" for p_, d_ in zip(eps["peak"], eps["depth"])]
     fig = go.Figure([
         go.Bar(y=ep_lab, x=eps["days down"], orientation="h", name="Days to the bottom", marker_color=T["down"],
@@ -1128,11 +1131,7 @@ with tab_perf:
 
     st.markdown("<h2>Monthly returns</h2>", unsafe_allow_html=True)
     pick = st.segmented_control("Portfolio", list(navs), default=FULL, key="heat") or FULL
-    mr = backtest.monthly_returns(navs[pick])
-    grid = mr.groupby([mr.index.year, mr.index.month]).first().unstack()
-    yearly = navs[pick].resample("YE").last()
-    yearly = yearly / yearly.shift(fill_value=navs[pick].iloc[0]) - 1
-    grid["Year"] = yearly.values
+    grid = views.monthly_grid(navs[pick])
     months = [pd.Timestamp(2000, m, 1).strftime("%b") for m in range(1, 13)] + ["Year"]
     lim = float(np.nanmax(np.abs(grid.iloc[:, :12].values)))
     fig = go.Figure(go.Heatmap(
@@ -1152,21 +1151,7 @@ with tab_perf:
                 "traded, and what trading cost: slippage on stocks, bid-ask and commissions on options. The first "
                 "purchase is left out.</p>", unsafe_allow_html=True)
     tv = st.segmented_control("Strategy", strategies(extra), default=FULL, key="turn_v") or FULL
-    tt_ = trades[tv][trades[tv]["date"] > navs.index[0]]
-    flog_v = (extra["full_trigger_logs"][tv].to_dict("records") if tv in extra["full_trigger_logs"]
-              else extra["triggers"].to_dict("records") if tv == TRIG_V else [])
-    why = pd.Series(backtest.trade_reasons(tt_, extra["log"].to_dict("records"), flog_v, set(extra["path"])),
-                    index=tt_.index)
-    bucket = np.select([why.str.startswith("swapped"), why.str.startswith("added"),
-                        why.isin(["left the index", "stopped trading"]), why == "monthly rebalance", why == "cap trim"],
-                       ["Swaps", "Adds", "Exits", "Monthly rebalance", "Cap trims"], default="Triggers")
-    month = tt_["date"].dt.to_period("M").dt.to_timestamp()
-    traded = tt_.groupby([month, bucket])["notional"].sum().unstack(fill_value=0.0)
-    costs = pd.DataFrame({"Stock slippage": tt_.groupby(month)["cost"].sum()})
-    if tv in extra["hedge_runs"]:
-        hl_ = extra["hedge_runs"][tv][0]
-        costs["Option bid-ask + commissions"] = hl_.groupby(hl_["date"].dt.to_period("M").dt.to_timestamp())["cost"].sum()
-    costs = costs.fillna(0.0)
+    traded, costs = views.turnover(navs, trades, extra, tv)
     BUCKET_COLOR = {"Monthly rebalance": T["standby"], "Swaps": T["core"], "Adds": T["up"], "Exits": T["muted"],
                     "Triggers": T["down"], "Cap trims": T["ink"]}
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.65, 0.35],
