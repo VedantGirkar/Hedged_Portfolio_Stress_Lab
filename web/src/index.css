@@ -81,7 +81,6 @@ ul.checks li { display: grid; grid-template-columns: 18px 1fr; gap: 6px; }
 ul.checks li.ok > span:first-child { color: color-mix(in srgb, var(--up) 80%, var(--ink)); }
 ul.checks li.bad > span:first-child { color: color-mix(in srgb, var(--down) 80%, var(--ink)); }
 ul.checks li.info > span:first-child { color: var(--muted); }
-pre.code { font-family: var(--mono); font-size: 12px; background: var(--page); border: 1px solid var(--rule); border-radius: 3px; padding: 10px; overflow: auto; max-height: 420px; margin: 0; }
 .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 18px; }
 .form-sec { margin-bottom: 8px; }
 .pick.field { display: grid; gap: 2px; align-items: start; }
@@ -92,7 +91,7 @@ pre.code { font-family: var(--mono); font-size: 12px; background: var(--page); b
 /* every chart: a small bar above (play, popup toggle), the plot, and the value list beside line charts */
 .chart { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
 .chart-bar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-height: 22px; }
-.chart-bar .play { margin-right: auto; width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--F); color: var(--card); font-size: 13px; cursor: pointer; display: grid; place-items: center; }
+.chart-bar .play { margin-right: auto; }
 .popup-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
 .popup-toggle input { accent-color: var(--F); margin: 0; width: 13px; height: 13px; }
 .chart-row { display: flex; flex-wrap: wrap; gap: 4px 12px; flex: 1 1 auto; align-items: stretch; }

@@ -15,7 +15,7 @@ export function useUniverse(active: boolean, start?: string): { panels?: Panel[]
   const U = Unew || (last.current?.start === start ? last.current : null)
   const [playing, setPlaying] = useState(false)
   useEffect(() => { // the loop: step through the selection years, back to the first after the last
-    if (!playing || !Y?.years?.length) return
+    if (!playing || !Unew || !Y?.years?.length) return // wait until this year is on screen
     const ys = Y.years.map(String)
     const t = setTimeout(() => setYear(ys[(ys.indexOf(y!) + 1) % ys.length]), 2600)
     return () => clearTimeout(t)
@@ -24,7 +24,7 @@ export function useUniverse(active: boolean, start?: string): { panels?: Panel[]
     if (Y && !Y.years.length) return [{ id: 'uni', title: 'Universe', span: 12 as const,
       body: <p className="note">No universe has been built for this start date yet. Run <code>uv run universe.py</code>, then reload.</p> }]
     if (!U || !Y) return undefined
-    return build(U, Y.years.map(String), y!, setYear, playing, setPlaying)
+    return build(U, Y.years.map(String), String(U.year), setYear, playing, setPlaying) // the year on screen, not the one loading
   }, [U, Y, y, playing])
   return { panels, error }
 }

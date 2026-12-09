@@ -42,16 +42,11 @@ export const SPY = 'SPY buy & hold'
 // families: F the flagship hedged strategy, F2 the other hedged ones, U the unhedged twin (triggers, no puts),
 // B the benchmark, N the optimisers and core-10 baselines
 export type Fam = 'F' | 'F2' | 'U' | 'B' | 'N'
-export const WIDTH: Record<Fam, number> = { F: 2.6, U: 2.0, B: 1.8, F2: 1.4, N: 1.2 }
-export const DASH: Record<string, string> = {
-  'Hedged: fixed puts': 'solid', 'Risk parity + triggers': 'solid', [SPY]: 'dot',
-  'Hedged: fixed puts + delta hedge': 'dash', 'Hedged: fixed puts + gamma scalp': 'dashdot',
-  'Hedged: regime puts': 'longdash', 'Hedged: long-dated puts': 'longdashdot',
-  'Hedged: diagonal puts': '8px,3px,2px,3px', 'Hedged: long-dated puts + call overwrite': '12px,4px',
-  'Hedged: sandbox': '2px,2px',
-  'Equal weight': 'solid', 'Inverse vol': 'dash', 'Risk parity': 'dashdot', 'Min variance': 'longdash',
-  HRP: 'longdashdot', 'Max Sharpe': '4px,2px', 'Core 10 buy & hold': '8px,3px,2px,3px', 'Core 10 monthly rebalance': '12px,4px',
-}
+export const WIDTH: Record<Fam, number> = { F: 2.6, U: 2.0, B: 1.8, F2: 1.4, N: 1.4 }
+// the order strategies take their colours in (see lineOf)
+const ORDER = ['Hedged: fixed puts', 'Risk parity + triggers', SPY, 'Hedged: fixed puts + delta hedge', 'Hedged: fixed puts + gamma scalp',
+  'Hedged: regime puts', 'Hedged: long-dated puts', 'Hedged: diagonal puts', 'Hedged: long-dated puts + call overwrite', 'Hedged: sandbox',
+  'Equal weight', 'Inverse vol', 'Risk parity', 'Min variance', 'HRP', 'Max Sharpe', 'Core 10 buy & hold', 'Core 10 monthly rebalance']
 
 export interface Who { full: string; trig: string }
 export function fam(name: string, w: Who): Fam {
@@ -66,7 +61,6 @@ const CAT: Record<Mode, string[]> = {
   light: ['#257de0', '#f47230', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2'],
   dark: ['#338ced', '#e76624', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'],
 }
-const ORDER = Object.keys(DASH)
 export function lineOf(name: string, w: Who, T: Tokens) {
   const f = fam(name, w)
   if (f === 'F' || f === 'B') return { color: T[f], width: WIDTH[f], dash: f === 'B' ? 'dot' : 'solid' }
@@ -74,7 +68,7 @@ export function lineOf(name: string, w: Who, T: Tokens) {
   let i = rest.indexOf(name)
   if (i < 0) i = rest.length + [...name].reduce((h, c) => h + c.charCodeAt(0), 0) % 6 // a strategy not in the list
   const mode: Mode = T.card === TOKENS.dark.card ? 'dark' : 'light'
-  return { color: CAT[mode][i % 6], width: f === 'U' ? 2.0 : 1.4, dash: ['solid', 'dash', 'dashdot'][Math.floor(i / 6) % 3] }
+  return { color: CAT[mode][i % 6], width: WIDTH[f], dash: ['solid', 'dash', 'dashdot'][Math.floor(i / 6) % 3] }
 }
 
 // portfolio trigger glyphs, matched on the start of the trigger's name: defensive actions point down,

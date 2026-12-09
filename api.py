@@ -718,7 +718,7 @@ def market():
     vix, rf = data.load_prices("^VIX"), data.risk_free()
     cov_path = data.DATA / "coverage.csv"
     cov = pd.read_csv(cov_path) if cov_path.exists() else None
-    out = {"tickers": tickers, "rf": {"dates": day(rf.index), "y": col(rf, 4)}, "config": (data.ROOT / "config.toml").read_text()}
+    out = {"tickers": tickers, "rf": {"dates": day(rf.index), "y": col(rf, 4)}}
     if vix is not None:
         out["vix"] = {"dates": day(vix.index), "y": col(vix["close"], 2)}
     if cov is not None:

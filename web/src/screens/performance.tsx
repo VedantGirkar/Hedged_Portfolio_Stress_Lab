@@ -1,6 +1,6 @@
 /* Performance: every chart and table of the old Performance tab, from /api/runs/{run}/performance and /api/walkforward. */
 import { useMemo, useState } from 'react'
-import { Chart, endLabels, useLook, baseLayout, merge } from '../chart'
+import { Chart, pinX, useLook, baseLayout, merge } from '../chart'
 import { lineOf, fam, triggerGlyph, mix, SPY } from '../theme'
 import { useData } from '../api'
 import { pct, money, fixed, longDate, shortDate, monthYear, millions } from '../fmt'
@@ -119,7 +119,7 @@ function Growth({ P, order }: { P: any; order: string[] }) {
     }
     const layout: any = { height: 540, yaxis: { tickprefix: '$', type: log ? 'log' : 'linear' },
       legend2: { orientation: 'h', x: 0, y: -0.08, yanchor: 'top', font: { color: T.muted, size: 12 } }, margin: { b: 40 } }
-    endLabels(L, data, layout, v => `$${(v / 1e6).toFixed(2)}M`, log)
+    pinX(data, layout)
     return { data, layout }
   }, [P, order, T, log, L])
   return <><div className="tools"><Toggle label="Log scale" on={log} set={setLog} /></div><Chart data={fig.data} layout={fig.layout} height={540} time /></>
@@ -130,7 +130,7 @@ function Drawdown({ P, order }: { P: any; order: string[] }) {
   const fig = useMemo(() => {
     const data = lines(P, order, k => P.dd[k], L.T, '%{y:.1%}', 0.7)
     const layout: any = { height: 380, yaxis: { tickformat: '.0%' } }
-    endLabels(L, data, layout, v => pct(v))
+    pinX(data, layout)
     return { data, layout }
   }, [P, order, L])
   return <Chart data={fig.data} layout={fig.layout} height={380} time />

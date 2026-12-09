@@ -33,9 +33,8 @@ export function baseLayout(L: Look, height: number): any {
   return out
 }
 
-// Pins the x range to the data (the value list beside the chart now carries every line's value).
-// The extra arguments are kept so the screens' calls stay as they are.
-export function endLabels(_L: Look, traces: any[], layout: any, _fmt?: (v: number) => string, _log = false) {
+// Pins the x range to the visible data, so "whole backtest" can go back to it.
+export function pinX(traces: any[], layout: any) {
   const xs = traces.filter(t => t.visible === true && t.x?.length).flatMap(t => [t.x[0], t.x[t.x.length - 1]]).sort()
   if (xs.length) layout.xaxis = { ...layout.xaxis, range: [xs[0], xs[xs.length - 1]] }
 }
@@ -126,7 +125,7 @@ function bind(el: any, L: Look) {
   })
 }
 
-const dashCss = (d: string) => (d === 'dot' ? '2,3' : d === 'dash' ? '6,3' : d === 'dashdot' ? '6,3,2,3' : d === 'longdash' ? '10,3' : d === 'longdashdot' ? '10,3,2,3' : d && d !== 'solid' ? d.replace(/px/g, '') : '')
+const dashCss = (d: string) => (d === 'dot' ? '2,3' : d === 'dash' ? '6,3' : d === 'dashdot' ? '6,3,2,3' : '')
 
 export function Chart({ data, layout, height = 380, time = false, frames, playMs = 200 }: { data: any[]; layout?: any; height?: number; time?: boolean; frames?: any[]; playMs?: number }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -177,9 +176,10 @@ export function Chart({ data, layout, height = 380, time = false, frames, playMs
       }))
     }
     const onCursor = (d: string | null) => { x = d; read() }
-    drawn.then(() => { read(); el.on?.('plotly_restyle', read) })
+    let live = true
+    drawn.then(() => { if (!live) return; read(); el.on?.('plotly_restyle', read) })
     cursor.listeners.add(onCursor)
-    return () => { cursor.listeners.delete(onCursor) }
+    return () => { live = false; cursor.listeners.delete(onCursor); el.removeListener?.('plotly_restyle', read) }
   }, [data, layout, height, time, L, frames, popup, listed])
   useEffect(() => {
     const el: any = ref.current

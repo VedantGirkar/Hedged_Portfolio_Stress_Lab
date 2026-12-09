@@ -16,7 +16,6 @@ export function useMarket(active: boolean): { panels?: Panel[]; error?: string }
     ]
     if (M.coverage) out.push({ id: 'coverage', title: 'Price coverage', span: 12, lede: `${M.coverage.ok} of ${M.coverage.n} index members since the start date have full price history. Gaps:`,
       body: <Table max={420} head={M.coverage.cols} rows={M.coverage.rows} /> })
-    out.push({ id: 'config', title: 'Settings from config.toml', span: 12, body: <pre className="code">{M.config}</pre> })
     return out
   }, [M])
   return { panels, error }
