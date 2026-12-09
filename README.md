@@ -33,7 +33,7 @@ uv run uvicorn api:app --port 8000    # API + the built front end: http://localh
 ```
 
 While working on `web/`, run `npm run dev` in `web/` too (http://localhost:5173, live reload; it calls the API on 8000).
-So far Desk has Settings (interface choice) and Performance; the other sections link to Classic.
+Desk has all 11 sections; each one's numbers were checked against Classic. Both apps compute from `views.py`, so restart a running Classic (`streamlit run`) after pulling: Streamlit doesn't reload changed modules on its own.
 
 **Another start date:** prefix any script with `START=YYYY-MM-DD` (e.g. `START=2020-01-02 uv run backtest.py`
 builds that start's universes and runs it); the dashboard's *Start date* box lists every start built so far. Saved

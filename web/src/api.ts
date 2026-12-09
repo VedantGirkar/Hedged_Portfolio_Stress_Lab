@@ -10,7 +10,7 @@ async function json(url: string, init?: RequestInit) {
   return r.json()
 }
 
-export type RunState = { run?: string; status: 'starting' | 'running' | 'done' | 'error'; error?: string }
+export type RunState = { run?: string; start?: string; status: 'starting' | 'running' | 'done' | 'error'; error?: string }
 
 export function useRun(settings: Settings): RunState {
   const [st, setSt] = useState<RunState>({ status: 'starting' })

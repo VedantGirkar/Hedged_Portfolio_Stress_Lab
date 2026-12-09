@@ -15,9 +15,9 @@ const FMT: Record<string, (x: number) => string> = {
 const fmtOf = (m: string) => FMT[m] || ((x: number) => fixed(x))
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Year']
 
-export function usePerformance(run?: string): { panels?: Panel[]; error?: string; meta?: any; data?: any } {
+export function usePerformance(run?: string, start?: string): { panels?: Panel[]; error?: string; meta?: any; data?: any } {
   const { data: P, error } = useData(run ? `/api/runs/${run}/performance` : null)
-  const { data: W } = useData('/api/walkforward')
+  const { data: W } = useData(start ? `/api/walkforward?start=${start}` : null)
   const panels = useMemo(() => (P && run ? build(P, W, run) : undefined), [P, W, run])
   return { panels, error, meta: P?.meta, data: P }
 }

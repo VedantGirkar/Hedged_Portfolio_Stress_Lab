@@ -43,3 +43,48 @@ b.c-F { color: color-mix(in srgb, var(--F) 75%, var(--ink)); }
 .ui-choice button.on { border-color: var(--F); box-shadow: inset 0 0 0 1px var(--F); }
 @media (max-width: 700px) { .ui-choice { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+
+/* score bars in tables, colour keys, stat grids */
+.bar { display: inline-block; width: 54px; height: 6px; background: var(--grid); border-radius: 3px; margin-right: 6px; vertical-align: middle; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--F); border-radius: 3px; }
+.key { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: 12.5px; }
+.key span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; margin-top: 8px; }
+.stats div { display: grid; gap: 2px; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 3px; color: var(--muted); font-size: 12px; }
+.stats b { color: var(--ink); font-size: 14px; font-weight: 600; }
+.muted { color: var(--muted); }
+h3.sub { font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
+
+/* builder controls */
+.chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; font-size: 12.5px; }
+.chip { font: inherit; font-size: 12.5px; color: var(--muted); background: var(--card); border: 1px solid var(--rule); border-radius: 999px; padding: 3px 10px; cursor: pointer; min-height: 28px; }
+.chip.on { color: var(--ink); border-color: var(--F); background: color-mix(in srgb, var(--F) 14%, var(--card)); }
+.sliders { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 18px; margin: 6px 0; }
+.slider { display: grid; gap: 2px; font-size: 12.5px; color: var(--muted); }
+.slider b { color: var(--ink); font-family: var(--mono); font-weight: 500; }
+.slider input { accent-color: var(--F); width: 100%; }
+.pick input { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 3px; min-height: 28px; padding: 0 6px; }
+button.run { font: inherit; font-weight: 600; color: var(--card); background: var(--F); border: 0; border-radius: 3px; padding: 0 14px; min-height: 34px; cursor: pointer; margin-top: 6px; }
+button.run:disabled { opacity: 0.6; cursor: progress; }
+.legs { display: grid; gap: 6px; margin-bottom: 10px; justify-items: start; }
+.leg { display: grid; grid-template-columns: auto auto minmax(180px, 1.4fr) auto minmax(180px, 1.2fr) auto; gap: 10px 14px; align-items: center; width: 100%;
+  border: 1px solid var(--rule); border-radius: 3px; padding: 8px 10px; }
+.leg small { font-size: 11.5px; }
+.seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 3px; overflow: hidden; }
+.seg button { font: inherit; font-size: 12.5px; color: var(--muted); background: var(--card); border: 0; padding: 0 10px; min-height: 28px; cursor: pointer; }
+.seg button.on { color: var(--card); background: var(--F); }
+@media (max-width: 900px) { .leg { grid-template-columns: 1fr 1fr; } }
+ol.steps, ul.limits, ul.checks { margin: 0; padding-left: 20px; display: grid; gap: 6px; max-width: 92ch; }
+ul.checks { list-style: none; padding-left: 0; }
+ul.checks li { display: grid; grid-template-columns: 18px 1fr; gap: 6px; }
+ul.checks li.ok > span:first-child { color: color-mix(in srgb, var(--up) 80%, var(--ink)); }
+ul.checks li.bad > span:first-child { color: color-mix(in srgb, var(--down) 80%, var(--ink)); }
+ul.checks li.info > span:first-child { color: var(--muted); }
+pre.code { font-family: var(--mono); font-size: 12px; background: var(--page); border: 1px solid var(--rule); border-radius: 3px; padding: 10px; overflow: auto; max-height: 420px; margin: 0; }
+.form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 18px; }
+.form-sec { margin-bottom: 8px; }
+.pick.field { display: grid; gap: 2px; align-items: start; }
+.pick.field input { max-width: 160px; }
+.pick.field small { font-size: 11.5px; }
+@media (max-width: 900px) { .form-grid { grid-template-columns: 1fr; } }

@@ -13,7 +13,7 @@ def test_num_cleans_nan_and_dates():
 def test_start_run_does_not_wait_for_a_running_run(monkeypatch):
     gate = threading.Event()
     monkeypatch.setattr(api, "_run", lambda *a: gate.wait(5))
-    r = api.RunIn(start="1999-01-01")
+    r = api.RunIn(trig={"vix": 99.5})  # a combination no other test runs
     rid = api.start_run(r)
     t = time.time()
     assert api.start_run(r) == rid  # the same run, found, not restarted
@@ -23,3 +23,11 @@ def test_start_run_does_not_wait_for_a_running_run(monkeypatch):
     api.RUNS[rid].result()
     assert api.status(rid) == "done"
     del api.RUNS[rid]
+
+
+def test_unknown_settings_are_rejected():
+    import pytest
+    with pytest.raises(api.HTTPException):
+        api.start_run(api.RunIn(port={"not_a_setting": 1}))
+    with pytest.raises(api.HTTPException):
+        api.start_run(api.RunIn(start="1999-01-01"))

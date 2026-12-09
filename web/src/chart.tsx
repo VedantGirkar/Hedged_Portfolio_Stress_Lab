@@ -83,7 +83,7 @@ function bind(el: any, L: Look) {
   })
 }
 
-export function Chart({ data, layout, height = 380, time = false }: { data: any[]; layout?: any; height?: number; time?: boolean }) {
+export function Chart({ data, layout, height = 380, time = false, frames }: { data: any[]; layout?: any; height?: number; time?: boolean; frames?: any[] }) {
   const ref = useRef<HTMLDivElement>(null)
   const L = useLook()
   useEffect(() => {
@@ -91,9 +91,12 @@ export function Chart({ data, layout, height = 380, time = false }: { data: any[
     if (!el) return
     const lay = merge(baseLayout(L, height), layout || {})
     if (time) lay.xaxis = { hoverformat: '%d %b %Y', ...lay.xaxis }
-    Plotly.react(el, data.map(({ _lab, ...t }) => t), lay, { displayModeBar: false, responsive: true, scrollZoom: false })
+    const cfg = { displayModeBar: false, responsive: true, scrollZoom: false }
+    const traces = data.map(({ _lab, ...t }) => t)
+    if (frames) Plotly.newPlot(el, traces, lay, cfg).then(() => Plotly.addFrames(el, frames)) // animated: frames need a fresh plot
+    else Plotly.react(el, traces, lay, cfg)
     if (time) { TIME.add(el); bind(el, L) }
-  }, [data, layout, height, time, L])
+  }, [data, layout, height, time, L, frames])
   useEffect(() => {
     const el: any = ref.current
     return () => { TIME.delete(el); if (el) Plotly.purge(el) }

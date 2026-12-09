@@ -18,3 +18,4 @@ CLAUDE.md
 graphify-out/
 data/cache/
 investor/
+.playwright-mcp/

@@ -18,19 +18,19 @@ export function Table({ head, rows, num = [], max }: { head: ReactNode[]; rows: 
   return (
     <div className="tbl-wrap" style={max ? { maxHeight: max } : undefined}>
       <table className="tbl">
-        <thead><tr>{head.map((h, i) => <th key={i} className={n.has(i) ? 'num' : ''}>{h}</th>)}</tr></thead>
+        {head.length > 0 && <thead><tr>{head.map((h, i) => <th key={i} className={n.has(i) ? 'num' : ''}>{h}</th>)}</tr></thead>}
         <tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} className={n.has(j) ? 'num' : ''}>{c}</td>)}</tr>)}</tbody>
       </table>
     </div>
   )
 }
 
-export function Pick({ label, value, options, onChange }: { label: string; value: string; options: string[]; onChange: (v: string) => void }) {
+export function Pick({ label, value, options, onChange, fmt }: { label: string; value: string; options: string[]; onChange: (v: string) => void; fmt?: (v: string) => string }) {
   return (
     <label className="pick">
       <span>{label}</span>
       <select value={value} onChange={e => onChange(e.target.value)}>
-        {options.map(o => <option key={o}>{o}</option>)}
+        {options.map(o => <option key={o} value={o}>{fmt ? fmt(o) : o}</option>)}
       </select>
     </label>
   )
