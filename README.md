@@ -15,6 +15,7 @@ cd Hedged_Portfolio_Stress_Lab
 echo "TIINGO_API_KEY=your_key" > .env   # free key: https://www.tiingo.com/account/api/token
 uv sync
 uv run data.py          # download prices, membership, rates, VIX (needs TIINGO_API_KEY in .env for delisted names)
+                        # later: `uv run data.py --refresh` brings prices and rates up to today
 uv run universe.py      # the yearly 100-name universes and the core 10, frozen in selections/
 uv run options.py       # DoltHub option chains and the volatility-smile fit
 uv run backtest.py      # every variant's metrics, caps check, trigger log
