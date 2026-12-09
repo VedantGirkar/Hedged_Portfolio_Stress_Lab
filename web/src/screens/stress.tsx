@@ -26,13 +26,17 @@ export function useStress(run: string | undefined, meta: any, start?: string): {
       that value. Stock betas to rates and the dollar are rough (two years of daily data).</p> }]
     if (!S.saved) out.push({ id: 'presets', title: 'Presets', span: 12, body: <p className="note">No saved preset results for this start date yet. Run <code>uv run stress.py</code> (a few minutes; prefix <code>START=&lt;date&gt;</code> for another start date), then reload.</p> })
     else {
-      out.push({ id: 'presets', title: `Presets, injected on ${longDate(S.day)}`, span: 12, body: <>
-        <Table head={['Scenario', 'Run', ...S.variants.map((v: string) => `Max DD, ${v}`), 'SPY']} num={[...S.variants.map((_: string, i: number) => i + 2), S.variants.length + 2]}
-          rows={S.table.map((r: any) => [r.scenario, r.kind, ...r.dd.map((x: number) => pct(x)), pct(r.spy)])} />
-        <div className="tools" style={{ marginTop: 8 }}><Pick label="Preset" value={preset} options={S.presets} onChange={p => { setPick(p); setPv(null); setPd(null) }} /></div>
-        {P && <p className="note">{P.note}</p>}
+      const choose = (p: string) => { setPick(p); setPv(null); setPd(null) }
+      out.push({ id: 'presets', title: `Presets, injected on ${longDate(S.day)}`, span: 12,
+        lede: 'Click a scenario to see it below.',
+        body: <Table head={['Scenario', 'Run', ...S.variants.map((v: string) => `Max DD, ${v}`), 'SPY']} num={[...S.variants.map((_: string, i: number) => i + 2), S.variants.length + 2]}
+          onRow={i => choose(S.table[i].scenario)} picked={i => S.table[i].scenario === preset}
+          rows={S.table.map((r: any) => [r.scenario, r.kind, ...r.dd.map((x: number) => pct(x)), pct(r.spy)])} /> })
+      if (P) out.push({ id: 'preset-info', title: preset, span: 12, body: <>
+        <p className="story big">{P.note}</p>
+        <p className="note">Moves over the stress days: {P.moves.map((m: any, i: number) => <span key={i}>{i ? ', ' : ''}{m.given ? <b>{m.factor} {m.move}</b> : `${m.factor} ${m.move}`}</span>)}. Bold: set by the scenario; the rest follow from them (or are history).</p>
       </> })
-      if (P) out.push(...detail('preset', P, meta, pv, setPv, pd, setPd))
+      if (P) out.push(...detail('preset', P, meta, pv, setPv, pd, setPd, true))
     }
     out.push({ id: 'builder', title: 'Scenario builder', span: 12, body: <Builder run={run} S={S} meta={meta} onResult={r => { setB(r); setBv(null); setBd(null) }} /> })
     if (B) {
@@ -49,7 +53,7 @@ export function useStress(run: string | undefined, meta: any, start?: string): {
   return { panels, error }
 }
 
-function detail(key: string, D: any, meta: any, v: string | null, setV: (v: string) => void, d: string | null, setD: (d: string) => void): Panel[] {
+function detail(key: string, D: any, meta: any, v: string | null, setV: (v: string) => void, d: string | null, setD: (d: string) => void, movesAbove = false): Panel[] {
   const variants = Object.keys(D.variants)
   const cur = v && D.variants[v] ? v : variants[0]
   const R = D.variants[cur].replay
@@ -60,7 +64,7 @@ function detail(key: string, D: any, meta: any, v: string | null, setV: (v: stri
     { id: `${key}-chart`, title: 'Value from the injection day', span: 12, time: true, body: <>
       <PathChart D={D} meta={meta} />
       <ResultTable rows={D.rows} />
-      <p className="note">Moves over the stress days: {D.moves.map((m: any, i: number) => <span key={i}>{i ? ', ' : ''}{m.given ? <b>{m.factor} {m.move}</b> : `${m.factor} ${m.move}`}</span>)}. Bold: set by the scenario; the rest follow from them (or are history).</p>
+      {!movesAbove && <p className="note">Moves over the stress days: {D.moves.map((m: any, i: number) => <span key={i}>{i ? ', ' : ''}{m.given ? <b>{m.factor} {m.move}</b> : `${m.factor} ${m.move}`}</span>)}. Bold: set by the scenario; the rest follow from them (or are history).</p>}
     </> },
     { id: `${key}-replay`, title: 'The portfolio during the scenario', span: 12, body: <>
       <div className="tools"><Pick label="Variant" value={cur} options={variants} onChange={x => { setV(x); setD(null as any) }} /></div>

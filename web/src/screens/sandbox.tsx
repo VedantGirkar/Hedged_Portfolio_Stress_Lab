@@ -41,7 +41,14 @@ function Sandbox({ M, saved, setSaved }: { M: any; saved?: any[]; setSaved: (l: 
   }, [legs, und, day, withPort])
   const engine = P?.engine ? JSON.stringify(P.engine) : ''
   const same = saved && JSON.stringify(saved) === engine
+  const [more, setMore] = useState(false)
   return <>
+    {P && legs.length > 0 && <div className="stats big">
+      <div>{P.summary.cost > 0 ? 'You pay today' : 'You receive today'}<b>{money(Math.abs(P.summary.cost))}</b></div>
+      <div>Worst case<b>{P.summary.max_loss == null ? 'No cap' : `−${money(-P.summary.max_loss)}`}</b></div>
+      <div>Best case<b>{P.summary.max_gain == null ? 'No cap' : `+${money(P.summary.max_gain)}`}</b></div>
+      <div>Yearly premium if repeated<b>{pct(P.yearly)}</b></div>
+    </div>}
     <div className="chips" role="group" aria-label="What do you want to do?"><span className="muted">What do you want to do?</span>
       {goals.map(g => <button key={g} type="button" className={g === goal ? 'chip on' : 'chip'} aria-pressed={g === goal} onClick={() => { setGoal(g); pickTpl(M.goals[g][0]) }}>{g}</button>)}</div>
     <div className="chips" role="group" aria-label="Start from"><span className="muted">Start from</span>
@@ -73,27 +80,24 @@ function Sandbox({ M, saved, setSaved }: { M: any; saved?: any[]; setSaved: (l: 
     {err && <p className="note down">{err}</p>}
     {P && legs.length > 0 && <>
       {P.too_small && <p className="note down">A leg is too small for one contract (100 shares) and counts as nothing. Raise its size.</p>}
-      <div className="stats">
-        <div>{P.summary.cost > 0 ? 'You pay today' : 'You receive today'}<b>{money(Math.abs(P.summary.cost))}</b></div>
-        <div>Worst case<b>{P.summary.max_loss == null ? 'No cap' : `−${money(-P.summary.max_loss)}`}</b></div>
-        <div>Best case<b>{P.summary.max_gain == null ? 'No cap' : `+${money(P.summary.max_gain)}`}</b></div>
-        <div>Yearly premium if repeated<b>{pct(P.yearly)}</b></div>
-      </div>
       <p className="story big">{und} at <b>${P.S0.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b> on {longDate(P.day)}. {P.describe}</p>
+      <div className="sbx-grid">
       <Payoff P={P} und={und} withPort={withPort} />
-      <div className="split">
+      <div>
         <div><h3 className="sub">In plain words</h3>
           <Table head={[]} num={[1]} rows={P.plain.map(([k, v]: any) => [k, <b className={v >= 0 ? 'up' : 'down'}>{signedMoney(v)}</b>])} />
           <p className="note">“Each day that passes” is the time decay: negative means the position loses value just by waiting, positive means it earns it.</p></div>
         <div><h3 className="sub">What if, in {P.first_m} month{P.first_m > 1 ? 's' : ''}</h3>
           <Table head={[`${und} moves`, 'You make']} num={[1]} rows={P.what_if.map(([m, v]: any) => [pct(m, true, 0), <b className={v >= 0 ? 'up' : 'down'}>{signedMoney(v)}</b>])} /></div>
       </div>
-      <h3 className="sub">Each leg’s price and risk numbers</h3>
+      </div>
+      <div className="tools"><Toggle label="Show each leg’s price and risk numbers, and what the words mean" on={more} set={setMore} /></div>
+      {more && <><h3 className="sub">Each leg’s price and risk numbers</h3>
       <Table head={['Side (+1 buy, −1 sell)', 'Type', 'Strike %', 'Months', 'Contracts', 'Strike $', 'Model vol', 'Price / share', 'Cost (− = received)', 'Market exposure $', 'Fear sensitivity $', 'Time decay $ / day']}
         num={[0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]} rows={P.priced.map((r: any) => [r.side, r.kind, `${fixed(r.strike, 0)}%`, r.months, r.contracts, money(r['strike $'], 2), pct(r.vol, false), money(r.price, 2), money(r.cost, 2), money(r['delta $'], 2), money(r.vega, 2), money(r.theta, 2)])} />
       <p className="note">Prices are model mids (Black-Scholes on the backtest’s fitted smile), before the bid-ask spread and commission.{P.has_call && <> <b>Calls are less checked:</b> the smile was fitted on put prices only, so call prices may be off.</>}</p>
       <h3 className="sub">What the words mean</h3>
-      <Table head={[]} rows={M.glossary.map(([t, x]: any) => [<b>{t}</b>, <span style={{ whiteSpace: 'normal' }}>{x}</span>])} />
+      <Table head={[]} rows={M.glossary.map(([t, x]: any) => [<b>{t}</b>, <span style={{ whiteSpace: 'normal' }}>{x}</span>])} /></>}
       <h3 className="sub">Run it as a strategy</h3>
       <p className="lede">“Hedged: sandbox” is the fixed-puts strategy with these legs in place of its always-on SPY put. The same stocks, triggers, top-ups and budget. Each month, legs with no open position are bought again at the same % strikes, sized on the portfolio’s market exposure. Longer legs are sold with about 3 months left (or at half their life). It then shows on every section next to the other strategies.</p>
       {und !== 'SPY' && <p className="note">The strategy puts these legs on <b>SPY</b>, not {und}.</p>}

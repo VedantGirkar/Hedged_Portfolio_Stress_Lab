@@ -35,14 +35,14 @@ function build(B: any, W: any): Panel[] {
       <p className="lede">A backtest is a simulation, not a track record. This page shows how the simulation works, what stops it from cheating with hindsight, the checks it passes, and what it cannot tell you. The results themselves are on Performance.</p>
       {B.custom && <p className="note">Custom settings are on, so the numbers on this page use them, not the config defaults.</p>}
     </> },
-    { id: 'bt-day', title: 'One day in the simulation', span: 6, body: <ol className="steps">
+    { id: 'bt-day', title: 'One day in the simulation', span: 12, body: <ol className="steps">
       <li><b>Cash earns interest</b> at the 3-month T-bill rate published the day before. {pct(B.reserve, false, 0)} of the portfolio is always kept in cash to pay for insurance.</li>
       <li><b>The insurance (SPY put options) is valued</b> at the day’s close; anything expiring pays out what it is worth.</li>
       <li><b>The rules are checked on yesterday’s close</b>: is it a monthly rebalance day (after the 2nd Friday)? Did a warning signal fire (a sharp fall, a 10% drawdown, VIX above 30)? Has a stock or sector grown past its cap?</li>
       <li><b>Trades fill at today’s close</b>, never at the price that triggered them, and pay {C.slippage_bps} bps slippage ({C.slippage_bps_stress} bps when VIX is above {C.stress_vix}). Changes under {pct(C.min_trade, false)} of the portfolio are skipped, as a real manager would.</li>
       <li><b>The insurance is rolled or topped up</b> after the stock trades, within a premium budget of {pct(B.budget, false, 0)} of value per year, at a bid-ask spread plus ${B.commission.toFixed(2)} per contract.</li>
       <li><b>The day’s value is recorded</b>: cash + stocks + options. Repeat for the next day.</li></ol> },
-    { id: 'bt-covid', title: 'The rules in action: the COVID crash', span: 6, time: true, body: <Covid B={B} />,
+    { id: 'bt-covid', title: 'The rules in action: the COVID crash', span: 12, time: true, body: <Covid B={B} />,
       note: `$1M in each on ${longDate(B.covid.dates[0])}. Each diamond is a day the “${B.full}” strategy acted on a warning signal; hover for the signal (seen at the previous close) and the trade (made the next close). The puts paid out as the market fell, which is why the hedged line falls less.` },
     { id: 'bt-known', title: 'No hindsight: what was known, when', span: 12, body: <Table head={['What', 'How the simulation sees it']} rows={[
       ['Which stocks could be bought', 'Each year’s candidate list is built from data before its selection date and frozen to file; companies that later collapsed or left the index stay in it'],

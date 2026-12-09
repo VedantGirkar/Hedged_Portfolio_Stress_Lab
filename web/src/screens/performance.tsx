@@ -56,9 +56,9 @@ function build(P: any, W: any, run: string): Panel[] {
       note: <>Markers sit on the “{m.full}” line on the day each action filled (decided at the previous close); each onset also buys a SPY put
         spread. Every event is in the trigger log. The other triggered strategies read their own value, so their dates differ a little. The
         earnings trigger needs an earnings-date source.</> },
-    { id: 'drawdown', title: 'Drawdown from the previous peak', span: 6, time: true, body: <Drawdown P={P} order={order} /> },
+    { id: 'drawdown', title: 'Drawdown from the previous peak', span: 12, time: true, body: <Drawdown P={P} order={order} /> },
     {
-      id: 'defence', title: `When the “${m.full}” was defensive`, span: 6, time: true, body: <Defence P={P} />,
+      id: 'defence', title: `When the “${m.full}” was defensive`, span: 12, time: true, body: <Defence P={P} />,
       lede: 'Each lane is one kind of defence, on the days it was in force (fill dates). Tight caps run from a VIX or volatility trigger until both are calm again; the cash lane’s height is the share of the stocks moved to cash after a drawdown, bought back in two halves.',
       note: <>Tight caps on {pct(P.defence.share.tight, false)} of days, some stocks in cash on {pct(P.defence.share.some_cash, false)} (on
         average {pct(P.defence.share.avg_cash, false)} of the stocks over the whole backtest), VIX above {TT.vix} on {pct(P.defence.share.vix_hi, false)}.</>,

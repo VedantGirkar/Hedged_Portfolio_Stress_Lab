@@ -2,7 +2,7 @@
 import { useMemo, useState } from 'react'
 import { Chart, useLook } from '../chart'
 import { useData } from '../api'
-import { sectors, mix } from '../theme'
+import { sectors, sectors12 } from '../theme'
 import { pct, fixed, money } from '../fmt'
 import { Pick, Table, type Panel } from '../parts'
 import { Replay } from '../replay'
@@ -52,13 +52,10 @@ function Weights({ P }: { P: any }) {
 
 function Sectors({ P }: { P: any }) {
   const L = useLook(), T = L.T
-  const S = P.sectors, pal = sectors(L.mode).slice(0, 7)
-  // seven sector colours; any further sectors are grey with their own hatching, so no colour is reused
-  const HATCH = ['/', '\\', 'x', '.', '+', '|', '-']
+  const S = P.sectors, pal = sectors12(L.mode)
+  // every sector its own plain colour (twelve, validated as a set)
   const data = S.order.map((k: string, i: number) => ({ type: 'scatter', x: S.dates, y: S.w[k], name: k, stackgroup: 's', mode: 'none',
-    fillcolor: i < pal.length ? pal[i] : mix(T.card, T.muted, 0.45),
-    ...(i < pal.length ? {} : { fillpattern: { shape: HATCH[(i - pal.length) % HATCH.length], fgcolor: T.ink, fgopacity: 0.55, size: 7, solidity: 0.25 } }),
-    hovertemplate: `%{y:.1%}<extra>${k}</extra>` }))
+    fillcolor: i < pal.length ? pal[i] : T.muted, hovertemplate: `%{y:.1%}<extra>${k}</extra>` }))
   return <Chart height={420} time data={data} layout={{ yaxis: { tickformat: '.0%', range: [0, 1] },
     shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: P.rules.max_sector, y1: P.rules.max_sector, line: { color: T.muted, dash: 'dot', width: 1 } }] }} />
 }

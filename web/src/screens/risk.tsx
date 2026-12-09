@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { Chart, useLook, baseLayout, merge } from '../chart'
 import { useData } from '../api'
 import { pct, fixed, longDate, monthYear, shortDate } from '../fmt'
-import { Pick, type Panel } from '../parts'
+import { Chips, Pick, type Panel } from '../parts'
 
 export function useRisk(run: string | undefined, meta: any): { panels?: Panel[]; error?: string } {
   const [v, setV] = useState<string | null>(null)
@@ -15,7 +15,7 @@ export function useRisk(run: string | undefined, meta: any): { panels?: Panel[];
     const vc = R.var[lv]
     const n = vc.breach.filter(Boolean).length
     const out: Panel[] = [
-      { id: 'risk-pick', title: 'Portfolio', span: 12, body: <div className="tools"><Pick label="Portfolio" value={name} options={meta.strategies} onChange={setV} /></div> },
+      { id: 'risk-pick', title: 'Portfolio', span: 12, body: <Chips label="Portfolio" value={name} options={meta.strategies} onChange={setV} /> },
       { id: 'rolling', title: 'Rolling volatility, Sharpe and beta', span: 12, time: true, body: <Rolling R={R} />,
         note: 'EWMA uses λ = 0.94. Sharpe is the past 252 days’ return above the T-bill rate over their volatility, annualised. Beta is against SPY over the past 252 trading days.' },
       { id: 'var', title: 'Value at risk, and the days it was beaten', span: 8, time: true,

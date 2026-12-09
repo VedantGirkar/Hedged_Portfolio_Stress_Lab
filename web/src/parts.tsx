@@ -13,13 +13,15 @@ export interface Panel {
   time?: boolean // a chart over dates: shares the crosshair
 }
 
-export function Table({ head, rows, num = [], max }: { head: ReactNode[]; rows: ReactNode[][]; num?: number[]; max?: number }) {
+export function Table({ head, rows, num = [], max, onRow, picked }: { head: ReactNode[]; rows: ReactNode[][]; num?: number[]; max?: number; onRow?: (i: number) => void; picked?: (i: number) => boolean }) {
   const n = new Set(num)
   return (
     <div className="tbl-wrap" style={max ? { maxHeight: max } : undefined}>
       <table className="tbl">
         {head.length > 0 && <thead><tr>{head.map((h, i) => <th key={i} className={n.has(i) ? 'num' : ''}>{h}</th>)}</tr></thead>}
-        <tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} className={n.has(j) ? 'num' : ''}>{c}</td>)}</tr>)}</tbody>
+        <tbody>{rows.map((r, i) => <tr key={i} className={`${onRow ? 'pickable' : ''}${picked?.(i) ? ' picked' : ''}`} onClick={onRow ? () => onRow(i) : undefined}
+          tabIndex={onRow ? 0 : undefined} onKeyDown={onRow ? e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onRow(i) } } : undefined}>
+          {r.map((c, j) => <td key={j} className={n.has(j) ? 'num' : ''}>{c}</td>)}</tr>)}</tbody>
       </table>
     </div>
   )
@@ -33,6 +35,16 @@ export function Pick({ label, value, options, onChange, fmt }: { label: string; 
         {options.map(o => <option key={o} value={o}>{fmt ? fmt(o) : o}</option>)}
       </select>
     </label>
+  )
+}
+
+// a picker shown as a row of buttons (wraps onto more lines when long), instead of a dropdown
+export function Chips({ label, value, options, onChange, fmt }: { label: string; value: string; options: string[]; onChange: (v: string) => void; fmt?: (v: string) => string }) {
+  return (
+    <div className="chips" role="radiogroup" aria-label={label}>
+      <span className="muted">{label}</span>
+      {options.map(o => <button key={o} type="button" role="radio" aria-checked={o === value} className={o === value ? 'chip on' : 'chip'} onClick={() => onChange(o)}>{fmt ? fmt(o) : o}</button>)}
+    </div>
   )
 }
 

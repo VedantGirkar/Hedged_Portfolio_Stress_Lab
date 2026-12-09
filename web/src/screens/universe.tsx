@@ -1,28 +1,38 @@
 /* Universe: how the stocks are chosen each year, and how they compare with the index (the old Universe tab). */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chart, useLook } from '../chart'
 import { useData } from '../api'
 import { pct, fixed, longDate } from '../fmt'
-import { Pick, Signed, Table, type Panel } from '../parts'
+import { Chips, Pick, Signed, Table, type Panel } from '../parts'
 
 export function useUniverse(active: boolean, start?: string): { panels?: Panel[]; error?: string } {
   const { data: Y } = useData(active && start ? `/api/universe?start=${start}` : null)
   const [year, setYear] = useState<string | null>(null)
   const y = year && Y?.years?.map(String).includes(year) ? year : Y?.years?.length ? String(Y.years[0]) : null
-  const { data: U, error } = useData(active && y && start ? `/api/universe/${y}?start=${start}` : null)
+  const { data: Unew, error } = useData(active && y && start ? `/api/universe/${y}?start=${start}` : null)
+  const last = useRef<any>(null) // while the next year loads, keep showing the last one (no flicker when looping)
+  if (Unew) last.current = Unew
+  const U = Unew || (last.current?.start === start ? last.current : null)
+  const [playing, setPlaying] = useState(false)
+  useEffect(() => { // the loop: step through the selection years, back to the first after the last
+    if (!playing || !Y?.years?.length) return
+    const ys = Y.years.map(String)
+    const t = setTimeout(() => setYear(ys[(ys.indexOf(y!) + 1) % ys.length]), 2600)
+    return () => clearTimeout(t)
+  }, [playing, y, Y, Unew])
   const panels = useMemo(() => {
     if (Y && !Y.years.length) return [{ id: 'uni', title: 'Universe', span: 12 as const,
       body: <p className="note">No universe has been built for this start date yet. Run <code>uv run universe.py</code>, then reload.</p> }]
     if (!U || !Y) return undefined
-    return build(U, Y.years.map(String), y!, setYear)
-  }, [U, Y, y])
+    return build(U, Y.years.map(String), y!, setYear, playing, setPlaying)
+  }, [U, Y, y, playing])
   return { panels, error }
 }
 
 const Score = ({ v }: { v: number }) => <><span className="bar"><i style={{ width: `${Math.round(v * 100)}%` }} /></span>{pct(v, false, 0)}</>
 const signed = (v: number) => <Signed v={v} text={pct(v)} />
 
-function build(U: any, years: string[], year: string, setYear: (y: string) => void): Panel[] {
+function build(U: any, years: string[], year: string, setYear: (y: string) => void, playing: boolean, setPlaying: (p: boolean) => void): Panel[] {
   const core = U.stocks.filter((s: any) => s.role === 'core'), standby = U.stocks.filter((s: any) => s.role === 'standby')
   const period = `${longDate(U.asof)} to ${longDate(U.end)}`
   const f = U.funnel.n
@@ -33,7 +43,10 @@ function build(U: any, years: string[], year: string, setYear: (y: string) => vo
       body: (
         <div className="split">
           <div>
-            <div className="tools"><Pick label="Selection year" value={year} options={years} onChange={setYear} /></div>
+            <div className="year-row">
+              <button type="button" className="play" onClick={() => setPlaying(!playing)} aria-label={playing ? 'Stop the loop through the years' : 'Loop through the years'}>{playing ? '❚❚' : '▶'}</button>
+              <Chips label="Selection year" value={year} options={years} onChange={y => { setPlaying(false); setYear(y) }} />
+            </div>
             <p className="story big">On <b>{longDate(U.asof)}</b>, <b>{f[0]}</b> stocks were in the S&amp;P 500. <b>{f[1]}</b> passed the data checks,
               the <b>{f[2]}</b> most traded were eligible, <b>{f[3]}</b> were chosen across <b>{U.n_sectors}</b> sectors, and{' '}
               {U.first ? <><b className="c-F">{f[4]}</b> became the core portfolio.</> : <>the <b className="c-F">{f[4]}</b> stocks held that day were kept in.</>}</p>

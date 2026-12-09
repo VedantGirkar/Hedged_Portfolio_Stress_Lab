@@ -1,6 +1,7 @@
-/* One Plotly chart. Every chart goes through here: theme layout, direct end labels, and (for charts over dates)
-   one crosshair and one zoom shared by all of them. */
-import { createContext, useContext, useEffect, useRef } from 'react'
+/* One Plotly chart. Every chart goes through here: theme layout, a list of every visible line's value beside line
+   charts, a popup toggle, one round play button for animations, a height that fills its card, and (for charts
+   over dates) one crosshair and one zoom shared by all of them. */
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import Plotly from 'plotly.js-dist-min'
 import type { Mode, Tokens } from './theme'
 
@@ -32,28 +33,30 @@ export function baseLayout(L: Look, height: number): any {
   return out
 }
 
-// The last value of the flagship, the twin and SPY written beside each line's end (the legend carries the rest).
-// Labels are pushed apart so they never overlap, and the x range is pinned so the labels don't stretch it.
-export function endLabels(L: Look, traces: any[], layout: any, fmt: (v: number) => string, log = false) {
-  const items = traces.filter(t => t.visible === true && t._lab && t.x?.length).map(t => {
-    let i = t.y.length - 1
-    while (i > 0 && t.y[i] == null) i--
-    return { x: t.x[i], y: t.y[i] as number, c: t.line.color, n: t._lab as string, ty: 0 }
-  }).sort((a, b) => b.y - a.y)
-  const f = (v: number) => (log ? Math.log10(Math.max(v, 1e-12)) : v)
-  const all = traces.filter(t => t.visible === true && t.mode === 'lines').flatMap(t => t.y.filter((v: number | null) => v != null))
-  const span = f(Math.max(...all)) - f(Math.min(...all)) || 1
-  const gap = (span * 19) / Math.max((layout.height || 360) * 0.6, 120)
-  let last = Infinity
-  for (const it of items) { let y = f(it.y); if (last - y < gap) y = last - gap; last = y; it.ty = log ? 10 ** y : y }
-  layout.annotations = (layout.annotations || []).concat(items.map(it => ({
-    x: it.x, y: it.ty, xref: 'x', yref: 'y', xanchor: 'left', xshift: 6, showarrow: false, align: 'left',
-    text: `<span style="color:${it.c}">━</span> ${it.n}  <b>${fmt(it.y)}</b>`, font: { size: 12, color: L.T.ink, family: L.mono },
-  })))
+// Pins the x range to the data (the value list beside the chart now carries every line's value).
+// The extra arguments are kept so the screens' calls stay as they are.
+export function endLabels(_L: Look, traces: any[], layout: any, _fmt?: (v: number) => string, _log = false) {
   const xs = traces.filter(t => t.visible === true && t.x?.length).flatMap(t => [t.x[0], t.x[t.x.length - 1]]).sort()
   if (xs.length) layout.xaxis = { ...layout.xaxis, range: [xs[0], xs[xs.length - 1]] }
-  layout.margin = { ...layout.margin, r: Math.max(layout.margin?.r || 0, 210) }
 }
+
+// a value written the way its axis is: $ (tickprefix), % (tickformat, signed if the axis is) or plain
+function valueText(v: number, ax: any) {
+  const tf = ax?.tickformat || ''
+  if (ax?.tickprefix === '$') { const a = Math.abs(v), s = v < 0 ? '−' : ''; return a >= 1e6 ? `${s}$${(a / 1e6).toFixed(2)}M` : `${s}$${Math.round(a).toLocaleString('en-US')}` }
+  if (tf.includes('%')) return (v < 0 ? '−' : tf.includes('+') ? '+' : '') + Math.abs(v * 100).toFixed(1) + '%'
+  return (v < 0 ? '−' : '') + Math.abs(v).toFixed(2)
+}
+
+// index of the last point on or before date x (x sorted), or the last point with a value
+function at(xs: any[], ys: any[], x: string | null) {
+  let i = xs.length - 1
+  if (x) { let lo = 0, hi = xs.length - 1; i = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (String(xs[m]) <= x) { i = m; lo = m + 1 } else hi = m - 1 } }
+  while (i > 0 && ys[i] == null) i--
+  return i
+}
+
+interface Row { name: string; color: string; dash: string; value: string }
 
 /* ---------- shared crosshair and zoom across every chart over dates ---------- */
 const TIME = new Set<any>()
@@ -113,6 +116,7 @@ function bind(el: any, L: Look) {
     }
     syncing = false
   })
+  el.on('plotly_unhover', () => cursor.listeners.forEach(f => f(null)))
   el.on('plotly_relayout', (ev: any) => {
     if (syncing || el._quiet || !('xaxis.range[0]' in ev || 'xaxis.autorange' in ev)) return // only a person's zoom
     syncing = true
@@ -122,19 +126,37 @@ function bind(el: any, L: Look) {
   })
 }
 
-export function Chart({ data, layout, height = 380, time = false, frames }: { data: any[]; layout?: any; height?: number; time?: boolean; frames?: any[] }) {
+const dashCss = (d: string) => (d === 'dot' ? '2,3' : d === 'dash' ? '6,3' : d === 'dashdot' ? '6,3,2,3' : d === 'longdash' ? '10,3' : d === 'longdashdot' ? '10,3,2,3' : d && d !== 'solid' ? d.replace(/px/g, '') : '')
+
+export function Chart({ data, layout, height = 380, time = false, frames, playMs = 200 }: { data: any[]; layout?: any; height?: number; time?: boolean; frames?: any[]; playMs?: number }) {
   const ref = useRef<HTMLDivElement>(null)
   const L = useLook()
+  // the value list: charts over dates with at least one plain line
+  const listed = time && data.some(t => (t.mode || 'lines').includes('lines') && t.type !== 'bar' && t.hoverinfo !== 'skip' && t.name && t.showlegend !== false)
+  // the popup: off by default where the value list carries the numbers, on elsewhere
+  const [popup, setPopup] = useState(!listed)
+  const [rows, setRows] = useState<Row[]>([])
+  const [playing, setPlaying] = useState(false)
   useEffect(() => {
     const el: any = ref.current
     if (!el) return
     // read before drawing: Plotly writes its computed ranges into the layout it is given
     el._fixedY = !!layout?.yaxis?.range // lanes, stacked shares: keep their scale under a period
-    el._baseX = layout?.xaxis?.range // end labels pin the x range; "whole backtest" goes back to it
+    el._baseX = layout?.xaxis?.range // pinned x range; "whole backtest" goes back to it
     const lay = merge(baseLayout(L, height), layout || {})
+    delete lay.height // the chart fills its box (at least `height` tall); a card that grows makes it taller
+    lay.autosize = true
+    if (frames) delete lay.updatemenus // the round play button below replaces Plotly's two buttons
     if (time) lay.xaxis = { hoverformat: '%d %b %Y', ...lay.xaxis }
+    if (!popup) lay.hovermode = time ? 'x' : false // no label; hover events still move the crosshair and the list
+    else if (time) lay.hovermode = 'closest' // a small popup: only the line under the pointer
     const cfg = { displayModeBar: false, responsive: true, scrollZoom: false }
-    const traces = data.map(({ _lab, ...t }) => t)
+    const traces = data.map(({ _lab, ...t }) => {
+      const out: any = { ...t }
+      if (!popup && out.hoverinfo !== 'skip') { out.hoverinfo = 'none'; delete out.hovertemplate }
+      if (out.type === 'heatmap' && out.textfont?.color) out.textfont = { ...out.textfont, color: undefined } // Plotly picks a readable colour per cell
+      return out
+    })
     const drawn = frames ? Plotly.newPlot(el, traces, lay, cfg).then(() => Plotly.addFrames(el, frames)) // animated: frames need a fresh plot
       : Plotly.react(el, traces, lay, cfg)
     el._drawn = drawn
@@ -143,11 +165,49 @@ export function Chart({ data, layout, height = 380, time = false, frames }: { da
       bind(el, L)
       drawn.then(() => { if (range && el.data) applyRange(el, range) })
     }
-  }, [data, layout, height, time, L, frames])
+    if (!listed) return
+    let x: string | null = null
+    const read = () => {
+      if (!el.data) return
+      setRows(el.data.filter((t: any) => t.visible !== 'legendonly' && t.visible !== false && (t.mode || 'lines').includes('lines') && t.type !== 'bar'
+        && t.hoverinfo !== 'skip' && t.name && t.showlegend !== false && t.x?.length).map((t: any) => {
+        const i = at(t.x, t.y, x)
+        const ax = el.layout[(t.yaxis || 'y').replace('y', 'yaxis')]
+        return { name: t.name, color: t.line?.color || t.marker?.color || L.T.ink, dash: t.line?.dash || 'solid', value: i >= 0 && t.y[i] != null ? valueText(t.y[i], ax) : '–' }
+      }))
+    }
+    const onCursor = (d: string | null) => { x = d; read() }
+    drawn.then(() => { read(); el.on?.('plotly_restyle', read) })
+    cursor.listeners.add(onCursor)
+    return () => { cursor.listeners.delete(onCursor) }
+  }, [data, layout, height, time, L, frames, popup, listed])
   useEffect(() => {
     const el: any = ref.current
+    const ro = new ResizeObserver(() => { if (el?.data && el.isConnected) Plotly.Plots.resize(el) })
+    if (el) ro.observe(el)
     // clear only once a draw in progress has finished: purging mid-draw makes Plotly throw ("emit is not a function")
-    return () => { TIME.delete(el); if (el) Promise.resolve(el._drawn).catch(() => {}).finally(() => Plotly.purge(el)) }
+    return () => { ro.disconnect(); TIME.delete(el); if (el) Promise.resolve(el._drawn).catch(() => {}).finally(() => Plotly.purge(el)) }
   }, [])
-  return <div ref={ref} style={{ height, width: '100%' }} />
+  const play = () => {
+    const el: any = ref.current
+    if (!el?.data) return
+    if (playing) { Plotly.animate(el, [null] as any, { mode: 'immediate', frame: { duration: 0, redraw: false } } as any); setPlaying(false); return }
+    setPlaying(true)
+    Plotly.animate(el, null as any, { frame: { duration: playMs, redraw: true }, transition: { duration: 0 }, fromcurrent: true, mode: 'immediate' } as any)
+      .then(() => setPlaying(false), () => setPlaying(false))
+  }
+  return (
+    <div className="chart">
+      <div className="chart-bar">
+        {frames && <button type="button" className="play" onClick={play} aria-label={playing ? 'Pause' : 'Play'}>{playing ? '❚❚' : '▶'}</button>}
+        <label className="popup-toggle"><input type="checkbox" checked={popup} onChange={e => setPopup(e.target.checked)} /><span>Popup</span></label>
+      </div>
+      <div className="chart-row">
+        <div ref={ref} className="chart-plot" style={{ minHeight: height }} />
+        {listed && <ul className="vals" aria-label="Values">{rows.map(r => (
+          <li key={r.name}><svg width="18" height="8" aria-hidden="true"><line x1="0" y1="4" x2="18" y2="4" stroke={r.color} strokeWidth="2.5" strokeDasharray={dashCss(r.dash)} /></svg>
+            <span className="n">{r.name}</span><b>{r.value}</b></li>))}</ul>}
+      </div>
+    </div>
+  )
 }

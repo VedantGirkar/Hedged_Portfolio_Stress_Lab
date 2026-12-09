@@ -71,7 +71,7 @@ function Ef1({ run, meta }: { run: string; meta: any }) {
       <Toggle label="Animate over time" on={animate} set={setAnimate} />
       {animate && !all && <span className="count">Computing the frontier at every rebalance (about a minute the first time)…</span>}
     </div>
-    {fig && <Chart data={fig.data} layout={fig.layout} frames={fig.frames} height={animate ? 640 : 560} />}
+    {fig && <Chart data={fig.data} layout={fig.layout} frames={fig.frames} height={animate ? 640 : 560} playMs={350} />}
     <p className="note">Returns and covariance from the {E?.cov_window ?? '…'} trading days before each rebalance decision (Ledoit-Wolf, winsorised). Past-year returns are a poor
       forecast, which is why the optimisers ignore them; this chart shows what was possible, not what was knowable. Caps here apply to the stock sleeve. While animating, the
       axes stay fixed across all dates.</p>
@@ -103,12 +103,16 @@ function Ef2({ E }: { E: any }) {
     { type: 'scatter', mode: 'markers+text', x: s.map((r: any) => r.Volatility), y: s.map((r: any) => r.CAGR), text: s.map((r: any) => r.name), name: 'Strategies', textposition: 'top center',
       marker: { color: s.map((r: any) => (r.name === EW ? T.ink : T.F)), size: 11, symbol: s.map((r: any) => (r.name === EW ? 'diamond' : 'star')) } },
     { type: 'scatter', mode: 'markers+text', x: [E.spy.Volatility], y: [E.spy.CAGR], text: ['SPY'], textposition: 'top center', name: 'SPY', marker: { color: T.ink, size: 10, symbol: FRONTIER.spy } },
-    { type: 'scatter', mode: 'markers+text', x: E.real.map((r: any) => r.Volatility), y: E.real.map((r: any) => r.CAGR), text: E.real.map((r: any) => r.name), textposition: 'bottom center',
-      name: 'Hedged strategies', marker: { color: E.real.map((r: any) => (r.name === E.full ? T.F : T.F2)), size: 14, symbol: 'circle', line: { color: T.ink, width: 1.5 } } },
+    { type: 'scatter', mode: 'markers', x: E.real.map((r: any) => r.Volatility), y: E.real.map((r: any) => r.CAGR), text: E.real.map((r: any) => r.name),
+      hovertemplate: '%{text}<br>vol %{x:.1%}  CAGR %{y:.1%}<extra></extra>', name: 'Hedged strategies', marker: { color: E.real.map((r: any) => (r.name === E.full ? T.F : T.F2)), size: 14, symbol: 'circle', line: { color: T.ink, width: 1.5 } } },
   ]
   const row = (r: any, engine: boolean) => [engine ? `${r.name} (engine run)` : r.name, pct(r.CAGR), fixed(r.Sharpe), pct(r['Max drawdown']), pct(r.beats_sharpe, false, 0), pct(r.beats_dd, false, 0)]
+  // the hedged strategies sit close together: label each one on a leader line, alternating above and below
+  const byVol = [...E.real].sort((a: any, b: any) => a.Volatility - b.Volatility)
+  const ann = byVol.map((r: any, i: number) => ({ x: r.Volatility, y: r.CAGR, text: r.name.replace('Hedged: ', ''), showarrow: true, arrowhead: 0, arrowwidth: 1,
+    arrowcolor: T.muted, ax: 0, ay: (i % 2 ? 1 : -1) * (26 + 22 * Math.floor(i / 2)), font: { size: 11, color: T.ink }, bgcolor: T.card }))
   return <>
-    <Chart data={data} height={520} layout={{ hovermode: 'closest', showlegend: false, xaxis: { tickformat: '.0%', title: { text: 'Volatility' } }, yaxis: { tickformat: '.0%', title: { text: 'CAGR' } } }} />
+    <Chart data={data} height={560} layout={{ hovermode: 'closest', showlegend: false, annotations: ann, xaxis: { tickformat: '.0%', title: { text: 'Volatility' } }, yaxis: { tickformat: '.0%', title: { text: 'CAGR' } } }} />
     <Table head={['Weights', 'CAGR', 'Sharpe', 'Max drawdown', 'Beats on Sharpe', 'Beats on max DD']} num={[1, 2, 3, 4, 5]}
       rows={[...E.real.map((r: any) => row(r, true)), ...s.map((r: any) => row(r, false))]} />
   </>

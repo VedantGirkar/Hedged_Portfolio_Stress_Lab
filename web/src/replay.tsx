@@ -95,5 +95,5 @@ export function Replay({ R, n = null, base = 'injection day', labelEvery = 21, h
     }
     return { data, layout, frames, height }
   }, [R, n, base, labelEvery, heldOnly, L, T])
-  return <Chart data={fig.data} layout={fig.layout} frames={fig.frames} height={fig.height} />
+  return <Chart data={fig.data} layout={fig.layout} frames={fig.frames} height={fig.height} playMs={110} />
 }

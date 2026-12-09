@@ -4,7 +4,7 @@ import { Chart, useLook, baseLayout, merge } from '../chart'
 import { useData } from '../api'
 import { OUTCOME } from '../theme'
 import { pct, fixed, money, shortDate, monthYear } from '../fmt'
-import { Pick, Table, Toggle, type Panel } from '../parts'
+import { Chips, Pick, Table, Toggle, type Panel } from '../parts'
 
 const LAYERS = ['base', 'top-up', 'stock', 'sector', 'collar', 'overwrite']
 const layerColor = (T: any): Record<string, string> => ({ base: T.F, 'top-up': T.warn, stock: T.N, sector: T.U, collar: T.muted, overwrite: T.B, 'SPY overlay': T.ink })
@@ -32,7 +32,7 @@ export function useHedging(run: string | undefined, meta: any): { panels?: Panel
     const reg = Object.keys(H.regime).length ? <> Its base put followed the market regime: {Object.entries(H.regime).map(([k, x]: any) => `${k} ${pct(x, false, 0)}`).join(', ')} of days.</> : null
     const out: Panel[] = [
       { id: 'hedge-book', title: 'Hedge book', span: 12, body: <>
-        <div className="tools"><Pick label="Strategy" value={name} options={H.hedged} onChange={setV} /></div>
+        <Chips label="Strategy" value={name} options={H.hedged} onChange={setV} />
         <p className="story big">Over the backtest the “{name}” strategy’s puts cost <b>{k$(s['premium paid'])}</b> and paid back <b>{k$(s.received)}</b>: a net hedge P&amp;L of{' '}
           <b className="c-F">{pct(s['P&L / yr of avg value'])}</b> a year of average value, after {k$(s.costs)} of bid-ask and commissions on buys and sells.{ov}{reg}{' '}
           Max drawdown {pct(at(H.twin, 'Max drawdown'))} → <b>{pct(at(name, 'Max drawdown'))}</b>, CAGR {pct(at(H.twin, 'CAGR'))} → <b>{pct(at(name, 'CAGR'))}</b> against {H.twin.toLowerCase()}.</p>
@@ -120,11 +120,18 @@ function PnlGroups({ H }: { H: any }) {
   const [by, setBy] = useState('Year')
   const g = H.groups[by]
   const data: any[] = Object.keys(g.layers).map(k => ({ type: 'bar', x: g.labels, y: g.layers[k], name: k, marker: { color: LC[k] || T.N }, hovertemplate: `%{x}: %{y:$,.0f}<extra>${k}</extra>` }))
-  data.push({ type: 'scatter', mode: 'markers+text', x: g.labels, y: g.net, name: 'Net', text: g.net.map(moneyK), textposition: 'top center', textfont: { color: T.ink, size: 11, family: L.mono },
-    marker: { color: T.ink, symbol: 'diamond', size: 10 }, hovertemplate: '%{x}: net %{y:$,.0f}<extra></extra>' })
+  data.push({ type: 'scatter', mode: 'markers', x: g.labels, y: g.net, name: 'Net', marker: { color: T.ink, symbol: 'diamond', size: 10, line: { color: T.card, width: 1.5 } },
+    hovertemplate: '%{x}: net %{y:$,.0f}<extra></extra>' })
+  // the net written outside the bars (above the gains, below the losses), so it never sits on a dark bar
+  const ks = Object.keys(g.layers)
+  const ann = g.labels.map((x: string, i: number) => {
+    const up = ks.reduce((s, k) => s + Math.max(g.layers[k][i] || 0, 0), 0), dn = ks.reduce((s, k) => s + Math.min(g.layers[k][i] || 0, 0), 0)
+    const pos = g.net[i] >= 0
+    return { x, y: pos ? up : dn, text: moneyK(g.net[i]), showarrow: false, yanchor: pos ? 'bottom' : 'top', yshift: pos ? 4 : -4, font: { size: 11, color: T.ink, family: L.mono } }
+  })
   return <>
     <div className="tools"><Pick label="Group by" value={by} options={['Year', 'Market episode']} onChange={setBy} /></div>
-    <Chart height={420} data={data} layout={{ barmode: 'relative', hovermode: 'closest', yaxis: { tickprefix: '$' }, xaxis: { type: 'category' } }} />
+    <Chart height={420} data={data} layout={{ barmode: 'relative', hovermode: 'closest', annotations: ann, yaxis: { tickprefix: '$' }, xaxis: { type: 'category' } }} />
     {by === 'Market episode' && <p className="note">Episodes run from the first stress day to the trough (the Stress section’s in-sample dates). Everything else is calm markets.</p>}
   </>
 }
@@ -214,7 +221,7 @@ function BookAnim({ run, name, H, period }: { run: string; name: string; H: any;
   }, [F, T, a])
   return <>
     <div className="tools"><Toggle label={`Play the hedge book (${period.toLowerCase()}, uses the period above)`} on={on} set={setOn} />{on && !F && <span className="count">Loading frames…</span>}</div>
-    {on && fig && <><Chart height={600} data={fig.data} layout={fig.layout} frames={fig.frames} />
+    {on && fig && <><Chart height={600} data={fig.data} layout={fig.layout} frames={fig.frames} playMs={F.days.length > 120 ? 140 : 260} />
       <p className="note">{F.days.length} frames ({F.days.length <= 260 && period !== 'Whole backtest' ? 'one per day' : 'the last trading day of each week'}). Puts more than 10% in the money (110%) are sold and bought again lower, which is why bubbles vanish there. The text under the date lists what traded since the previous frame.</p></>}
   </>
 }

@@ -21,6 +21,12 @@ export const TOKENS: Record<Mode, Tokens> = {
   },
 }
 export const sectors = (m: Mode) => SECTORS[m]
+// twelve sector colours (the 7 above + 5), validated as a set in light and dark: every sector its own plain colour
+const SECTORS12 = {
+  light: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#a3a300', '#c026d3', '#0891b2', '#d92626', '#2f4fb5'],
+  dark: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#a0a000', '#d946ef', '#22a8c8', '#ef4444', '#5b7be0'],
+}
+export const sectors12 = (m: Mode) => SECTORS12[m]
 
 // a share t of the way from colour a to colour b
 export function mix(a: string, b: string, t: number) {
@@ -54,9 +60,21 @@ export function fam(name: string, w: Who): Fam {
   if (name === SPY) return 'B'
   return name.startsWith('Hedged') ? 'F2' : 'N'
 }
+// every strategy its own colour: the flagship teal and thickest, SPY dotted grey, the rest from six colours, then the
+// same six again with a dash, then dash-dot. Fixed by name, so a strategy keeps its colour on every chart.
+const CAT: Record<Mode, string[]> = {
+  light: ['#257de0', '#f47230', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2'],
+  dark: ['#338ced', '#e76624', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'],
+}
+const ORDER = Object.keys(DASH)
 export function lineOf(name: string, w: Who, T: Tokens) {
   const f = fam(name, w)
-  return { color: T[f], width: WIDTH[f], dash: DASH[name] || 'solid' }
+  if (f === 'F' || f === 'B') return { color: T[f], width: WIDTH[f], dash: f === 'B' ? 'dot' : 'solid' }
+  const rest = ORDER.filter(k => k !== w.full && k !== SPY)
+  let i = rest.indexOf(name)
+  if (i < 0) i = rest.length + [...name].reduce((h, c) => h + c.charCodeAt(0), 0) % 6 // a strategy not in the list
+  const mode: Mode = T.card === TOKENS.dark.card ? 'dark' : 'light'
+  return { color: CAT[mode][i % 6], width: f === 'U' ? 2.0 : 1.4, dash: ['solid', 'dash', 'dashdot'][Math.floor(i / 6) % 3] }
 }
 
 // portfolio trigger glyphs, matched on the start of the trigger's name: defensive actions point down,

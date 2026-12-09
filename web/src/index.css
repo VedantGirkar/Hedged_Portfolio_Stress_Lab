@@ -17,7 +17,7 @@ b.c-F { color: color-mix(in srgb, var(--F) 75%, var(--ink)); }
 
 .lede, .note { color: var(--muted); max-width: 92ch; }
 .note { font-size: 12.5px; margin: 6px 0 0; }
-.story .big { font-size: 17px; line-height: 1.5; margin: 0 0 8px; max-width: 110ch; }
+.story .big, .story.big { font-size: 18px; line-height: 1.5; margin: 0 0 8px; max-width: 110ch; }
 
 .tools { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 0 0 6px; }
 .tools .count { color: var(--muted); font-family: var(--mono); font-size: 12px; }
@@ -88,3 +88,27 @@ pre.code { font-family: var(--mono); font-size: 12px; background: var(--page); b
 .pick.field input { max-width: 160px; }
 .pick.field small { font-size: 11.5px; }
 @media (max-width: 900px) { .form-grid { grid-template-columns: 1fr; } }
+
+/* every chart: a small bar above (play, popup toggle), the plot, and the value list beside line charts */
+.chart { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+.chart-bar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-height: 22px; }
+.chart-bar .play { margin-right: auto; width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--F); color: var(--card); font-size: 13px; cursor: pointer; display: grid; place-items: center; }
+.popup-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
+.popup-toggle input { accent-color: var(--F); margin: 0; width: 13px; height: 13px; }
+.chart-row { display: flex; flex-wrap: wrap; gap: 4px 12px; flex: 1 1 auto; align-items: stretch; }
+.chart-plot { flex: 1 1 420px; min-width: 0; }
+.vals { list-style: none; margin: 0; padding: 4px 0; flex: 0 1 230px; max-height: 100%; overflow-y: auto; align-self: center; font-size: 12px; }
+.vals li { display: grid; grid-template-columns: 18px 1fr auto; align-items: center; gap: 6px; padding: 2px 0; }
+.vals .n { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vals b { font-family: var(--mono); font-weight: 500; font-variant-numeric: tabular-nums; }
+.year-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.year-row .chips { margin: 0; }
+button.play { width: 34px; height: 34px; flex: none; border-radius: 50%; border: 0; background: var(--F); color: var(--card); font-size: 13px; cursor: pointer; display: grid; place-items: center; }
+.tbl tr.pickable { cursor: pointer; }
+.tbl tr.picked td { background: color-mix(in srgb, var(--F) 14%, var(--card)); font-weight: 600; }
+.stats.big { grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0 0 10px; }
+.stats.big div { font-size: 13px; padding: 10px 12px; }
+.stats.big b { font-size: 24px; font-family: var(--mono); font-weight: 600; }
+.sbx-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(260px, 1fr); gap: 14px; align-items: start; }
+.legs .leg { padding: 6px 10px; gap: 6px 12px; }
+@media (max-width: 900px) { .stats.big { grid-template-columns: 1fr 1fr; } .sbx-grid { grid-template-columns: 1fr; } }

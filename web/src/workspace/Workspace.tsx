@@ -59,6 +59,8 @@ export function Workspace({ section, go, panels, status, meta, dark, setDark }: 
   const [inspect, setInspect] = useState<Panel | null>(null)
   const [expanded, setExpanded] = useState<Panel | null>(null)
   const [tour, setTour] = useState<{ view: number; step: number } | null>(null)
+  const [slim, setSlimRaw] = useState(() => localStorage.getItem('sidebar') === 'slim') // the sidebar as an icon rail
+  const setSlim = (v: boolean) => { localStorage.setItem('sidebar', v ? 'slim' : 'wide'); setSlimRaw(v) }
   const end = meta?.end || new Date().toISOString().slice(0, 10)
 
   const pickPeriod = (p: string) => { setPeriod(p); setMenu(false); setTimeRange(PERIODS.find(x => x[0] === p)![1](end)) }
@@ -87,11 +89,12 @@ export function Workspace({ section, go, panels, status, meta, dark, setDark }: 
   const startTour = (i: number) => { setTour({ view: i, step: 0 }); const p = VIEWS[i].period; pickPeriod(p || 'Whole backtest') }
 
   return (
-    <div className="w-app">
+    <div className={slim ? 'w-app slim' : 'w-app'}>
       <nav className="w-side" aria-label="Sections">
-        <b className="w-brand">Stress Lab</b>
-        <button type="button" className="w-search" onClick={() => setPalette(true)}>Search<kbd>⌘K</kbd></button>
-        {SECTIONS.map(s => <a key={s} href={`#${slug(s)}`} className={s === section ? 'on' : ''} aria-current={s === section ? 'page' : undefined}><Icon name={s} />{s}</a>)}
+        <div className="w-brand-row"><b className="w-brand">Stress Lab</b>
+          <button type="button" className="w-collapse" onClick={() => setSlim(!slim)} aria-label={slim ? 'Expand the sidebar' : 'Collapse the sidebar'} title={slim ? 'Expand' : 'Collapse'}>{slim ? '»' : '«'}</button></div>
+        <button type="button" className="w-search" onClick={() => setPalette(true)} aria-label="Search"><span className="w-label">Search</span><kbd>⌘K</kbd></button>
+        {SECTIONS.map(s => <a key={s} href={`#${slug(s)}`} className={s === section ? 'on' : ''} aria-current={s === section ? 'page' : undefined} title={s}><Icon name={s} /><span className="w-label">{s}</span></a>)}
         <p className="w-h">Saved views</p>
         {VIEWS.map((v, i) => <button key={v.name} type="button" className={tour?.view === i ? 'w-view on' : 'w-view'} onClick={() => startTour(i)}>{v.name}<span>{v.steps.length} charts</span></button>)}
         <div className="w-foot"><button type="button" className="w-btn" onClick={() => setDark(!dark)}>{dark ? 'Light mode' : 'Dark mode'}</button></div>
