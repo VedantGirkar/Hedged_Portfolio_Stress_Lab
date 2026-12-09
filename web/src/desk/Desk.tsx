@@ -78,7 +78,7 @@ function Status({ meta, nav }: { meta?: any; nav?: Props['nav'] }) {
   return <footer className="d-status" aria-live="polite">{text}</footer>
 }
 
-function Palette({ panels, go, close }: { panels: Panel[]; go: (s: Section) => void; close: () => void }) {
+export function Palette({ panels, go, close }: { panels: Panel[]; go: (s: Section) => void; close: () => void }) {
   const [q, setQ] = useState('')
   const [i, setI] = useState(0)
   const inp = useRef<HTMLInputElement>(null)

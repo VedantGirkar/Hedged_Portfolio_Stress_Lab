@@ -24,7 +24,7 @@ uv run validate.py      # walk-forward: 48 settings × the full history (~30 min
 uv run streamlit run app.py
 ```
 
-**New interface (Desk, being built):** a React front end over an HTTP API on the same engine. The Classic
+**New interfaces (Desk and Workspace):** a React front end over an HTTP API on the same engine; pick one in Settings. The Classic
 Streamlit app stays as it is; each app's Settings has buttons to switch.
 
 ```bash
@@ -33,7 +33,7 @@ uv run uvicorn api:app --port 8000    # API + the built front end: http://localh
 ```
 
 While working on `web/`, run `npm run dev` in `web/` too (http://localhost:5173, live reload; it calls the API on 8000).
-Desk has all 11 sections; each one's numbers were checked against Classic. Both apps compute from `views.py`, so restart a running Classic (`streamlit run`) after pulling: Streamlit doesn't reload changed modules on its own.
+Desk and Workspace show all 11 sections (the same panels, laid out differently); each one's numbers were checked against Classic. Workspace adds a Period filter for every chart over dates, full-screen cards, an inspector and saved views. Both apps compute from `views.py`, so restart a running Classic (`streamlit run`) after pulling: Streamlit doesn't reload changed modules on its own.
 
 **Another start date:** prefix any script with `START=YYYY-MM-DD` (e.g. `START=2020-01-02 uv run backtest.py`
 builds that start's universes and runs it); the dashboard's *Start date* box lists every start built so far. Saved

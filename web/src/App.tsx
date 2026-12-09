@@ -17,6 +17,7 @@ import { useBacktesting } from './screens/backtesting'
 import { useMarket } from './screens/market'
 import { useSettings } from './screens/settings'
 import { Desk } from './desk/Desk'
+import { Workspace } from './workspace/Workspace'
 
 const FONTS: Record<Exclude<UI, 'classic'>, [string, string]> = {
   desk: ['IBM Plex Sans Condensed, system-ui, sans-serif', 'IBM Plex Mono, ui-monospace, monospace'],
@@ -37,7 +38,7 @@ export default function App() {
     setSettings({ ...settings, hedge })
   }, [settings, setSettings])
   const run = useRun(settings)
-  const shell = 'desk' // shortcut: Workspace is not built yet, so every choice shows Desk
+  const shell = ui === 'workspace' ? 'workspace' : 'desk'
   useEffect(() => applyTheme(mode), [mode])
   useEffect(() => { document.documentElement.dataset.ui = shell }, [shell])
   const look: Look = useMemo(() => ({ mode, T: TOKENS[mode], font: FONTS[shell][0], mono: FONTS[shell][1] }), [mode, shell])
@@ -68,8 +69,10 @@ export default function App() {
 
   return (
     <LookCtx.Provider value={look}>
-      <Desk section={section} go={go} panels={screen.panels} status={status} meta={perf.meta} nav={perf.data} dark={mode === 'dark'}
-        setDark={d => setMode(d ? 'dark' : 'light')} />
+      {shell === 'workspace'
+        ? <Workspace section={section} go={go} panels={screen.panels} status={status} meta={perf.meta} dark={mode === 'dark'} setDark={d => setMode(d ? 'dark' : 'light')} />
+        : <Desk section={section} go={go} panels={screen.panels} status={status} meta={perf.meta} nav={perf.data} dark={mode === 'dark'}
+          setDark={d => setMode(d ? 'dark' : 'light')} />}
     </LookCtx.Provider>
   )
 }

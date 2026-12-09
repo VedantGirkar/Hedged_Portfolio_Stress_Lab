@@ -356,7 +356,7 @@ with tab_set:
                 "from the same runs. This one is Classic.</p>", unsafe_allow_html=True)
     ui_a, ui_b, _ = st.columns([1, 1, 4])
     ui_a.link_button("Desk", f"{web}/?ui=desk#settings", help="Every panel on one screen, one crosshair, ⌘K to jump anywhere")
-    ui_b.link_button("Workspace", f"{web}/?ui=workspace#settings", disabled=True, help="Being built")
+    ui_b.link_button("Workspace", f"{web}/?ui=workspace#settings", help="Sidebar, a period filter, cards that open full screen")
     st.markdown("<h2>Settings</h2><p class='lede'>Change the portfolio rules, triggers and hedges, then run. Every "
                 "strategy is recomputed with them, and every tab (Performance, Portfolio, Risk, Frontiers, Hedging and "
                 "the stress builder) shows the new results. The first run of a new combination takes about 75 s, then "

@@ -58,6 +58,45 @@ export function endLabels(L: Look, traces: any[], layout: any, fmt: (v: number) 
 /* ---------- shared crosshair and zoom across every chart over dates ---------- */
 const TIME = new Set<any>()
 let syncing = false
+let range: [string, string] | null = null // a period picked for every chart over dates (Workspace's Period filter)
+
+// the y range of what is visible in [a, b] on the main y axis (null when the chart keeps its own scale)
+function fitY(el: any, r: [string, string]) {
+  if (el._fixedY) return null
+  const log = el.layout.yaxis?.type === 'log'
+  let lo = Infinity, hi = -Infinity
+  for (const t of el.data) {
+    if ((t.yaxis || 'y') !== 'y' || t.visible === 'legendonly' || !t.x || !t.y || t.type === 'bar') continue
+    for (let i = 0; i < t.x.length; i++) {
+      const x = t.x[i], y = t.y[i]
+      if (typeof x !== 'string' || x < r[0] || x > r[1] || y == null || !isFinite(y)) continue
+      const v = log ? Math.log10(y) : y
+      if (v < lo) lo = v
+      if (v > hi) hi = v
+    }
+  }
+  if (!isFinite(lo)) return null
+  const pad = (hi - lo || Math.abs(hi) || 1) * 0.06
+  return [lo - pad, hi + pad]
+}
+
+// a relayout we make ourselves: its plotly_relayout event must not be passed on again (that loops forever)
+function quiet(el: any, upd: any) {
+  if (!el.data || !el.emit || !el.isConnected) return Promise.resolve() // removed meanwhile (a section switch)
+  el._quiet = (el._quiet || 0) + 1
+  return Plotly.relayout(el, upd).finally(() => { el._quiet-- })
+}
+
+function applyRange(el: any, r: [string, string] | null) {
+  if (!r) return quiet(el, { ...(el._baseX ? { 'xaxis.range': el._baseX } : { 'xaxis.autorange': true }), ...(el._fixedY ? {} : { 'yaxis.autorange': true }) })
+  const y = fitY(el, r)
+  return quiet(el, { 'xaxis.range': r, ...(y ? { 'yaxis.range': y } : {}) })
+}
+
+export function setTimeRange(r: [string, string] | null) {
+  range = r
+  for (const o of TIME) if (o.data) applyRange(o, r)
+}
 export const cursor = { listeners: new Set<(x: string | null) => void>() }
 
 function bind(el: any, L: Look) {
@@ -70,15 +109,15 @@ function bind(el: any, L: Look) {
     cursor.listeners.forEach(f => f(x))
     for (const o of TIME) if (o !== el && o.data) {
       const shapes = (o.layout.shapes || []).filter((s: any) => !s.name?.startsWith('cursor'))
-      Plotly.relayout(o, { shapes: [...shapes, { name: 'cursor', type: 'line', xref: 'x', yref: 'paper', x0: x, x1: x, y0: 0, y1: 1, line: { color: L.T.muted, width: 1 } }] } as any)
+      quiet(o, { shapes: [...shapes, { name: 'cursor', type: 'line', xref: 'x', yref: 'paper', x0: x, x1: x, y0: 0, y1: 1, line: { color: L.T.muted, width: 1 } }] } as any)
     }
     syncing = false
   })
   el.on('plotly_relayout', (ev: any) => {
-    if (syncing || !('xaxis.range[0]' in ev || 'xaxis.autorange' in ev)) return
+    if (syncing || el._quiet || !('xaxis.range[0]' in ev || 'xaxis.autorange' in ev)) return // only a person's zoom
     syncing = true
     const upd = ev['xaxis.autorange'] ? { 'xaxis.autorange': true } : { 'xaxis.range': [ev['xaxis.range[0]'], ev['xaxis.range[1]']] }
-    for (const o of TIME) if (o !== el && o.data) Plotly.relayout(o, upd as any)
+    for (const o of TIME) if (o !== el && o.data) quiet(o, upd)
     syncing = false
   })
 }
@@ -89,17 +128,26 @@ export function Chart({ data, layout, height = 380, time = false, frames }: { da
   useEffect(() => {
     const el: any = ref.current
     if (!el) return
+    // read before drawing: Plotly writes its computed ranges into the layout it is given
+    el._fixedY = !!layout?.yaxis?.range // lanes, stacked shares: keep their scale under a period
+    el._baseX = layout?.xaxis?.range // end labels pin the x range; "whole backtest" goes back to it
     const lay = merge(baseLayout(L, height), layout || {})
     if (time) lay.xaxis = { hoverformat: '%d %b %Y', ...lay.xaxis }
     const cfg = { displayModeBar: false, responsive: true, scrollZoom: false }
     const traces = data.map(({ _lab, ...t }) => t)
-    if (frames) Plotly.newPlot(el, traces, lay, cfg).then(() => Plotly.addFrames(el, frames)) // animated: frames need a fresh plot
-    else Plotly.react(el, traces, lay, cfg)
-    if (time) { TIME.add(el); bind(el, L) }
+    const drawn = frames ? Plotly.newPlot(el, traces, lay, cfg).then(() => Plotly.addFrames(el, frames)) // animated: frames need a fresh plot
+      : Plotly.react(el, traces, lay, cfg)
+    el._drawn = drawn
+    if (time) {
+      TIME.add(el)
+      bind(el, L)
+      drawn.then(() => { if (range && el.data) applyRange(el, range) })
+    }
   }, [data, layout, height, time, L, frames])
   useEffect(() => {
     const el: any = ref.current
-    return () => { TIME.delete(el); if (el) Plotly.purge(el) }
+    // clear only once a draw in progress has finished: purging mid-draw makes Plotly throw ("emit is not a function")
+    return () => { TIME.delete(el); if (el) Promise.resolve(el._drawn).catch(() => {}).finally(() => Plotly.purge(el)) }
   }, [])
   return <div ref={ref} style={{ height, width: '100%' }} />
 }
