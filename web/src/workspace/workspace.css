@@ -14,6 +14,8 @@
 .w-view { display: grid; text-align: left; font: inherit; font-size: 13px; color: var(--ink); background: none; border: 0; border-radius: 8px; padding: 6px 8px; cursor: pointer; }
 .w-view span { color: var(--muted); font-size: 11.5px; }
 .w-view:hover, .w-view.on { background: var(--page); }
+.w-view-row { display: flex; align-items: center; } .w-view-row .w-view { flex: 1; } .w-view-row .w-x { opacity: .5; } .w-view-row .w-x:hover { opacity: 1; }
+.w-save { color: var(--muted); } .w-save:disabled { cursor: default; opacity: .5; }
 .w-foot { margin-top: auto; padding-top: 12px; }
 .w-btn { font: inherit; font-size: 12.5px; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 8px; padding: 0 12px; min-height: 30px; cursor: pointer; }
 .w-btn:disabled { opacity: 0.45; cursor: default; }
@@ -77,7 +79,7 @@
 @media (max-width: 760px) {
   .w-app { grid-template-columns: 1fr; }
   .w-side { position: static; height: auto; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--rule); }
-  .w-side a { font-size: 12.5px; } .w-h, .w-view, .w-foot { display: none; }
+  .w-side a { font-size: 12.5px; } .w-h, .w-view, .w-view-row, .w-foot { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .w-inspector { animation: none; } .w-card { transition: none; } }
 
@@ -89,7 +91,7 @@
 .w-collapse { font: inherit; font-size: 14px; width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--rule); background: var(--card); color: var(--muted); cursor: pointer; flex: none; margin-bottom: 10px; }
 .w-app.slim { grid-template-columns: 60px minmax(0, 1fr); }
 .w-app.slim .w-side { padding: 14px 8px; align-items: center; }
-.w-app.slim .w-brand, .w-app.slim .w-label, .w-app.slim .w-h, .w-app.slim .w-view, .w-app.slim .w-foot, .w-app.slim .w-search kbd { display: none; }
+.w-app.slim .w-brand, .w-app.slim .w-label, .w-app.slim .w-h, .w-app.slim .w-view, .w-app.slim .w-view-row, .w-app.slim .w-foot, .w-app.slim .w-search kbd { display: none; }
 .w-app.slim .w-side a { justify-content: center; padding: 0; width: 40px; }
 .w-app.slim .w-search { width: 40px; justify-content: center; padding: 0; }
 .w-app.slim .w-search::before { content: '⌕'; font-size: 16px; }
