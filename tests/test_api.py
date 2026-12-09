@@ -41,3 +41,15 @@ def test_market_today_names_sectors_and_sorts_by_change(monkeypatch):
     assert r["date"] == "2026-12-09" and len(r["sectors"]) == 11
     assert r["sectors"][0]["name"] == "Information Technology" and r["sectors"][-1]["name"] == "Consumer Staples"
     assert abs(r["sectors"][0]["change"] - 0.02) < 1e-12
+
+
+def test_market_today_lists_holdings_under_their_sector(monkeypatch):
+    days = api.pd.to_datetime(["2026-12-08", "2026-12-09"])
+    up = {"AAPL": 1.03, "MSFT": 0.98}
+    monkeypatch.setattr(api.data, "load_prices", lambda t: api.pd.DataFrame({"adj_close": [100.0, 100 * up.get(t, 1.0)]}, index=days))
+    monkeypatch.setattr(api.data, "ticker_map", lambda: {})
+    w = api.pd.DataFrame({"AAPL": [0.5, 0.5], "MSFT": [0.5, 0.4], "XOM": [0.0, 0.0]}, index=days)  # XOM sold: not shown
+    monkeypatch.setattr(api, "result", lambda rid: (None, None, None, {"weights": {"S": w}}))
+    monkeypatch.setattr(api.backtest, "sector_lookup", lambda: lambda d: api.pd.Series({"AAPL": "Information Technology", "MSFT": "Information Technology", "XOM": "Energy"}))
+    r = {s["name"]: s["holdings"] for s in api.market_today(run="r", name="S")["sectors"]}
+    assert [h["ticker"] for h in r["Information Technology"]] == ["AAPL", "MSFT"] and r["Energy"] == []

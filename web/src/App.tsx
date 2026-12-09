@@ -70,7 +70,7 @@ export default function App() {
   return (
     <LookCtx.Provider value={look}>
       {shell === 'workspace'
-        ? <Workspace section={section} go={go} panels={screen.panels} status={status} meta={perf.meta} dark={mode === 'dark'} setDark={d => setMode(d ? 'dark' : 'light')} />
+        ? <Workspace section={section} go={go} panels={screen.panels} status={status} meta={perf.meta} run={rid} dark={mode === 'dark'} setDark={d => setMode(d ? 'dark' : 'light')} />
         : <Desk section={section} go={go} panels={screen.panels} status={status} meta={perf.meta} nav={perf.data} dark={mode === 'dark'}
           setDark={d => setMode(d ? 'dark' : 'light')} />}
     </LookCtx.Provider>

@@ -49,11 +49,12 @@ interface Props {
   panels?: Panel[]
   status?: ReactNode
   meta?: any
+  run?: string // the finished run, for the holdings in the sector strip
   dark: boolean
   setDark: (d: boolean) => void
 }
 
-export function Workspace({ section, go, panels, status, meta, dark, setDark }: Props) {
+export function Workspace({ section, go, panels, status, meta, run, dark, setDark }: Props) {
   const [palette, setPalette] = useState(false)
   const [period, setPeriod] = useState('Whole backtest')
   const [menu, setMenu] = useState(false)
@@ -112,7 +113,7 @@ export function Workspace({ section, go, panels, status, meta, dark, setDark }: 
             </div>
             {meta && <span className="w-meta">Backtest {shortDate(meta.start)} – {shortDate(meta.end)}</span>}
           </div>
-          <Sectors />
+          <Sectors run={run} name={meta?.full} />
         </header>
         {tour && step && <div className="w-tour" role="region" aria-label="Saved view">
           <b>{VIEWS[tour.view].name}</b><span>Step {tour.step + 1} of {VIEWS[tour.view].steps.length}: {panels?.find(p => p.id === step.panel)?.title || step.section}</span>
@@ -143,9 +144,10 @@ export function Workspace({ section, go, panels, status, meta, dark, setDark }: 
   )
 }
 
-// the header strip: last close of SPY and VIX, and each sector's change on the day (sector SPDR ETFs), best first
-function Sectors() {
-  const { data: m } = useData<any>('/api/market/today')
+// the header strip: last close of SPY and VIX, each sector's change on the day (sector SPDR ETFs), best first, and
+// under each sector the main strategy's holdings on the last day with their own change
+function Sectors({ run, name }: { run?: string; name?: string }) {
+  const { data: m } = useData<any>(run && name ? `/api/market/today?run=${run}&name=${encodeURIComponent(name)}` : '/api/market/today')
   if (!m) return null
   const tone = (c: number) => ({ background: `color-mix(in srgb, var(${c < 0 ? '--down' : '--up'}) ${Math.round(8 + Math.min(Math.abs(c) / 0.012, 1) * 30)}%, var(--card))` })
   return (
@@ -156,7 +158,9 @@ function Sectors() {
         <span className="w-meta">Close {shortDate(m.date)}</span>
       </p>
       <ul className="w-strip">{m.sectors.map((x: any) => <li key={x.name} style={tone(x.change)}>
-        <span>{x.name}</span><b className={x.change < 0 ? 'down' : 'up'}>{pct(x.change, true, 2)}</b></li>)}</ul>
+        <p><span>{x.name}</span><b className={x.change < 0 ? 'down' : 'up'}>{pct(x.change, true, 2)}</b></p>
+        {x.holdings?.length > 0 && <p className="w-held">{x.holdings.map((h: any) =>
+          <span key={h.ticker}>{h.ticker} <b className={h.change < 0 ? 'down' : 'up'}>{pct(h.change, true, 2)}</b></span>)}</p>}</li>)}</ul>
     </div>
   )
 }
