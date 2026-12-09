@@ -5,7 +5,8 @@ import { setTimeRange } from '../chart'
 import { SECTIONS, slug, type Section } from '../sections'
 import type { Panel } from '../parts'
 import { Palette } from '../desk/Desk'
-import { shortDate } from '../fmt'
+import { fixed, pct, shortDate } from '../fmt'
+import { useData } from '../api'
 import './workspace.css'
 
 const ICON: Record<string, string> = {
@@ -48,11 +49,12 @@ interface Props {
   panels?: Panel[]
   status?: ReactNode
   meta?: any
+  run?: string // the finished run, for the holdings in the sector strip
   dark: boolean
   setDark: (d: boolean) => void
 }
 
-export function Workspace({ section, go, panels, status, meta, dark, setDark }: Props) {
+export function Workspace({ section, go, panels, status, meta, run, dark, setDark }: Props) {
   const [palette, setPalette] = useState(false)
   const [period, setPeriod] = useState('Whole backtest')
   const [menu, setMenu] = useState(false)
@@ -111,6 +113,7 @@ export function Workspace({ section, go, panels, status, meta, dark, setDark }: 
             </div>
             {meta && <span className="w-meta">Backtest {shortDate(meta.start)} – {shortDate(meta.end)}</span>}
           </div>
+          <Sectors run={run} name={meta?.full} />
         </header>
         {tour && step && <div className="w-tour" role="region" aria-label="Saved view">
           <b>{VIEWS[tour.view].name}</b><span>Step {tour.step + 1} of {VIEWS[tour.view].steps.length}: {panels?.find(p => p.id === step.panel)?.title || step.section}</span>
@@ -137,6 +140,29 @@ export function Workspace({ section, go, panels, status, meta, dark, setDark }: 
         </section>
       </div>}
       {palette && <Palette panels={panels || []} go={go} close={() => setPalette(false)} />}
+    </div>
+  )
+}
+
+// the header strip: last close of SPY and VIX, each sector's change on the day (sector SPDR ETFs), best first, and
+// under each sector the main strategy's holdings on the last day with their own change
+function Sectors({ run, name }: { run?: string; name?: string }) {
+  const { data: m } = useData<any>(run && name ? `/api/market/today?run=${run}&name=${encodeURIComponent(name)}` : '/api/market/today')
+  if (!m) return null
+  const tone = (c: number) => ({ background: `color-mix(in srgb, var(${c < 0 ? '--down' : '--up'}) ${Math.round(8 + Math.min(Math.abs(c) / 0.012, 1) * 30)}%, var(--card))` })
+  return (
+    <div className="w-sectors" role="region" aria-label={`Sector moves on ${shortDate(m.date)}`}>
+      <p className="w-mkt">
+        <span>S&amp;P 500 <b>{fixed(m.spy)}</b> <span className={m.spy_change < 0 ? 'down' : 'up'}>{pct(m.spy_change, true, 2)}</span></span>
+        <span>VIX <b>{fixed(m.vix)}</b> <span className={m.vix_change > 0 ? 'down' : 'up'}>{pct(m.vix_change, true, 2)}</span></span>
+        <span className="w-meta">Close {shortDate(m.date)}</span>
+      </p>
+      {/* a ticker: the sectors twice in a row, scrolled left by one copy's width on a loop (paused on hover) */}
+      <div className="w-strip"><ul style={{ animationDuration: `${m.sectors.length * 6}s` }}>{[0, 1].map(copy => m.sectors.map((x: any) =>
+        <li key={`${copy}-${x.name}`} style={tone(x.change)} aria-hidden={copy === 1 || undefined}>
+          <p><span>{x.name}</span><b className={x.change < 0 ? 'down' : 'up'}>{pct(x.change, true, 2)}</b></p>
+          {x.holdings?.length > 0 && <p className="w-held">{x.holdings.map((h: any) =>
+            <span key={h.ticker}>{h.ticker} <b className={h.change < 0 ? 'down' : 'up'}>{pct(h.change, true, 2)}</b></span>)}</p>}</li>))}</ul></div>
     </div>
   )
 }
