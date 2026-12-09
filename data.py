@@ -2,6 +2,7 @@
 
     uv run data.py          # fill the cache (re-runs skip what is already there), print coverage
     uv run data.py --report # coverage report only, no downloads
+    uv run data.py --refresh # re-download membership, rates and still-trading prices up to today
 
 Sources (PLAN.md §15): fja05680/sp500 membership, FRED DGS3MO, Yahoo for stocks/ETFs/VIX,
 Tiingo (needs TIINGO_API_KEY) for stocks Yahoo does not have (delisted, acquired).
@@ -34,6 +35,7 @@ MEMBERSHIP_URL = ("https://raw.githubusercontent.com/fja05680/sp500/master/"
                   "S%26P%20500%20Historical%20Components%20%26%20Changes%20(Updated).csv")
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={}"
 TIINGO_URL = "https://api.tiingo.com/tiingo/daily/{}/prices"
+REFRESH = "--refresh" in sys.argv
 COLS = ["close", "adj_close", "volume", "dividends", "splits"]  # close is split-adjusted only; splits 0 = none
 
 
@@ -48,7 +50,7 @@ def parse_membership(text):
 
 def membership():
     path = DATA / "membership.parquet"
-    if not path.exists():
+    if REFRESH or not path.exists():
         text = requests.get(MEMBERSHIP_URL, timeout=60).text
         parse_membership(text).to_parquet(path)
     return pd.read_parquet(path)
@@ -135,7 +137,7 @@ def parse_fred(text):
 def fred(sid):
     """A FRED series in percent, downloaded once and cached."""
     path = DATA / f"{sid}.parquet"
-    if not path.exists():
+    if REFRESH or not path.exists():
         s = parse_fred(requests.get(FRED_URL.format(sid), timeout=60).text)
         s.rename(sid).to_frame().to_parquet(path)
     return pd.read_parquet(path)[sid]
@@ -279,6 +281,13 @@ def main():
     PRICES.mkdir(exist_ok=True)
     start = CFG["dates"]["start"]
     if "--report" not in sys.argv:
+        if REFRESH:  # names whose cached prices reach the last cached day are still trading: fetch them again
+            last = load_prices("SPY").index.max() - pd.Timedelta(days=10)
+            live = [t for t in (p.name.removesuffix(".parquet") for p in sorted(PRICES.glob("*.parquet")))
+                    if load_prices(t).index.max() >= last]
+            print(f"Refreshing {len(live)} still-trading tickers")
+            yahoo_download([t for t in live if t in CFG["data"]["yahoo_extra"]], CFG["dates"]["etf_history_start"])
+            yahoo_download([t for t in live if t not in CFG["data"]["yahoo_extra"]], CFG["dates"]["stock_history_start"])
         membership()
         sector_snapshots()
         risk_free()
