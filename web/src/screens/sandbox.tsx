@@ -18,14 +18,32 @@ export function useSandbox(run: string | undefined, sandboxLegs: any[] | undefin
   return { panels, error }
 }
 
+// what the sandbox was last set to, kept in this browser until Reset
+interface Kept { goal: string; tpl: string; legs: Omit<Leg, 'id'>[]; und: string; day: string; withPort: boolean; used?: string }
+function kept(M: any): Kept {
+  const goal = Object.keys(M.goals)[0], tpl = M.goals[goal][0]
+  const fresh = { goal, tpl, legs: M.templates[tpl].legs, und: 'SPY', day: M.last, withPort: M.templates[tpl].with_port }
+  try {
+    const k = JSON.parse(localStorage.getItem('sandbox') || 'null')
+    // a stored state from other data (a template or underlying gone, a day out of range) starts fresh
+    if (k && M.goals[k.goal]?.includes(k.tpl) && M.underlyings.includes(k.und) && k.day >= M.first && k.day <= M.last && Array.isArray(k.legs)) return k
+  } catch { /* damaged: start fresh */ }
+  return fresh
+}
+
 function Sandbox({ M, saved, setSaved }: { M: any; saved?: any[]; setSaved: (l: any[] | null) => void }) {
   const goals = Object.keys(M.goals)
-  const [goal, setGoal] = useState(goals[0])
-  const [tpl, setTpl] = useState(M.goals[goals[0]][0])
-  const [legs, setLegs] = useState<Leg[]>(() => withIds(M.templates[M.goals[goals[0]][0]].legs))
-  const [und, setUnd] = useState('SPY')
-  const [day, setDay] = useState(M.last)
-  const [withPort, setWithPort] = useState(M.templates[tpl].with_port)
+  const [k0] = useState(() => kept(M))
+  const [goal, setGoal] = useState(k0.goal)
+  const [tpl, setTpl] = useState(k0.tpl)
+  const [legs, setLegs] = useState<Leg[]>(() => withIds(k0.legs))
+  const [und, setUnd] = useState(k0.und)
+  const [day, setDay] = useState(k0.day)
+  const [withPort, setWithPort] = useState(k0.withPort)
+  const [used, setUsed] = useState(k0.used) // the template the running "Hedged: sandbox" came from
+  useEffect(() => localStorage.setItem('sandbox', JSON.stringify({ goal, tpl, legs: legs.map(({ id, ...l }) => l), und, day, withPort, used })),
+    [goal, tpl, legs, und, day, withPort, used])
+  const reset = () => { localStorage.removeItem('sandbox'); const f = kept(M); setGoal(f.goal); setTpl(f.tpl); setLegs(withIds(f.legs)); setUnd(f.und); setDay(f.day); setWithPort(f.withPort); setUsed(undefined) }
   const [P, setP] = useState<any>(null), [err, setErr] = useState('')
   const pickTpl = (t: string) => { setTpl(t); setLegs(withIds(M.templates[t].legs)); setWithPort(M.templates[t].with_port) }
   const setLeg = (id: number, o: Partial<Leg>) => setLegs(legs.map(l => (l.id === id ? { ...l, ...o } : l)))
@@ -58,6 +76,7 @@ function Sandbox({ M, saved, setSaved }: { M: any; saved?: any[]; setSaved: (l: 
       <Pick label="Underlying" value={und} options={M.underlyings} onChange={setUnd} />
       <label className="pick"><span>Priced on</span><input type="date" value={day} min={M.first} max={M.last} onChange={e => setDay(e.target.value)} /></label>
       <Toggle label="Include the portfolio’s stocks" on={withPort} set={setWithPort} />
+      <button type="button" className="d-btn" onClick={reset} title="Back to the first template; a running sandbox strategy keeps running">Reset</button>
     </div>
     <h3 className="sub">Legs</h3>
     <div className="legs">
@@ -102,10 +121,10 @@ function Sandbox({ M, saved, setSaved }: { M: any; saved?: any[]; setSaved: (l: 
       <p className="lede">“Hedged: sandbox” is the fixed-puts strategy with these legs in place of its always-on SPY put. The same stocks, triggers, top-ups and budget. Each month, legs with no open position are bought again at the same % strikes, sized on the portfolio’s market exposure. Longer legs are sold with about 3 months left (or at half their life). It then shows on every section next to the other strategies.</p>
       {und !== 'SPY' && <p className="note">The strategy puts these legs on <b>SPY</b>, not {und}.</p>}
       <div className="tools">
-        <button type="button" className="run" disabled={same} onClick={() => setSaved(P.engine)}>▶ Use these legs as “Hedged: sandbox”</button>
-        {saved && <button type="button" className="d-btn" onClick={() => setSaved(null)}>Remove the sandbox strategy</button>}
+        <button type="button" className="run" disabled={same} onClick={() => { setSaved(P.engine); setUsed(tpl) }}>▶ Use these legs as “Hedged: sandbox”</button>
+        {saved && <button type="button" className="d-btn" onClick={() => { setSaved(null); setUsed(undefined) }}>Remove the sandbox strategy</button>}
       </div>
-      {saved && <p className="note">Running now: {saved.map(([s, k, m, n, r]: any) => `${s > 0 ? 'buy' : 'sell'} ${pct(m, false, 0)} ${k} ${n} mo on ${pct(r, false, 0)}`).join(', ')}. Every section reruns once with it (about a minute).</p>}
+      {saved && <p className="note">Running now{used ? <> (from <b>{used}</b>)</> : ''}: {saved.map(([s, k, m, n, r]: any) => `${s > 0 ? 'buy' : 'sell'} ${pct(m, false, 0)} ${k} ${n} mo on ${pct(r, false, 0)}`).join(', ')}. Every section reruns once with it (about a minute), then loads from the disk cache.{!same && ' The legs above differ: use them to run those instead.'}</p>}
     </>}
   </>
 }

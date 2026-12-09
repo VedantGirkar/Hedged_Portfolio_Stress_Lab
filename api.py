@@ -618,13 +618,17 @@ def stress_build(rid: str, r: StressIn):
     sp = sp | {"seed": r.seed}
     k = cache.key(rid, day([T])[0], sp, r.paths, r.names)
     if k not in SCEN:
-        base = stress.saved(extra, T, tuple(r.names))
-        res = stress.scenario(extra, base, sp)
-        fans = ps = None
-        if r.paths:
-            mc, ps = stress.monte_carlo(extra, base, sp, r.paths)
-            fans = {v: stress.fan(p) for v, p in mc.items()}
-        SCEN[k] = stress_json(sp, T, res, fans, ps) | {"paths_n": r.paths}
+        def build():
+            base = stress.saved(extra, T, tuple(r.names))
+            res = stress.scenario(extra, base, sp)
+            fans = ps = None
+            if r.paths:
+                mc, ps = stress.monte_carlo(extra, base, sp, r.paths)
+                fans = {v: stress.fan(p) for v, p in mc.items()}
+            return stress_json(sp, T, res, fans, ps) | {"paths_n": r.paths}
+        # on disk too, so a server restart doesn't rebuild it; stress.py is not in cache.CODE, so its text joins the key
+        disk = cache.key(cache.inputs(RUN_START.get(rid, DEFAULT_START)), (data.ROOT / "stress.py").read_text(), k)
+        SCEN[k] = cache.load_or_run("scenario", disk, build)
     return SCEN[k]
 
 

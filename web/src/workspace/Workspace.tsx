@@ -30,7 +30,8 @@ const PERIODS: [string, (end: string) => [string, string] | null][] = [
 
 // saved views: a guided order of charts across sections, optionally with a period
 interface Step { section: Section; panel: string }
-const VIEWS: { name: string; period?: string; steps: Step[] }[] = [
+interface View { name: string; period?: string; steps: Step[]; mine?: boolean }
+const VIEWS: View[] = [
   { name: 'Investor walkthrough', steps: [
     { section: 'Performance', panel: 'story' }, { section: 'Performance', panel: 'growth' }, { section: 'Hedging', panel: 'hedge-book' },
     { section: 'Hedging', panel: 'hedge-gap' }, { section: 'Stress', panel: 'presets' }, { section: 'Risk', panel: 'var' }, { section: 'Frontiers', panel: 'ef2' },
@@ -61,6 +62,10 @@ export function Workspace({ section, go, panels, status, meta, run, dark, setDar
   const [inspect, setInspect] = useState<Panel | null>(null)
   const [expanded, setExpanded] = useState<Panel | null>(null)
   const [tour, setTour] = useState<{ view: number; step: number } | null>(null)
+  // views saved from the app, kept in this browser only
+  const [mine, setMineRaw] = useState<View[]>(() => { try { return JSON.parse(localStorage.getItem('views') || '[]') } catch { return [] } })
+  const setMine = (v: View[]) => { localStorage.setItem('views', JSON.stringify(v)); setMineRaw(v) }
+  const views = [...VIEWS, ...mine]
   const [slim, setSlimRaw] = useState(() => localStorage.getItem('sidebar') === 'slim') // the sidebar as an icon rail
   const setSlim = (v: boolean) => { localStorage.setItem('sidebar', v ? 'slim' : 'wide'); setSlimRaw(v) }
   const end = meta?.end || new Date().toISOString().slice(0, 10)
@@ -77,7 +82,7 @@ export function Workspace({ section, go, panels, status, meta, run, dark, setDar
   }, [])
 
   // a saved view: open each step's section and bring its card into view
-  const step = tour ? VIEWS[tour.view].steps[tour.step] : null
+  const step = tour ? views[tour.view]?.steps[tour.step] : null
   useEffect(() => {
     if (!step) return
     if (section !== step.section) { go(step.section); return }
@@ -88,7 +93,14 @@ export function Workspace({ section, go, panels, status, meta, run, dark, setDar
     }, 250)
     return () => clearInterval(t)
   }, [step, section, go])
-  const startTour = (i: number) => { setTour({ view: i, step: 0 }); const p = VIEWS[i].period; pickPeriod(p || 'Whole backtest') }
+  const startTour = (i: number) => { setTour({ view: i, step: 0 }); const p = views[i].period; pickPeriod(p || 'Whole backtest') }
+  // save what is on screen: this section's charts in order, with the current period
+  const saveView = () => {
+    const name = prompt('Name this view', `${section}${period === 'Whole backtest' ? '' : ` · ${period}`}`)?.trim()
+    if (!name || !panels?.length) return
+    setMine([...mine, { name, period: period === 'Whole backtest' ? undefined : period, mine: true, steps: panels.map(p => ({ section, panel: p.id })) }])
+  }
+  const deleteView = (v: View) => { if (confirm(`Delete the view "${v.name}"?`)) { setTour(null); setMine(mine.filter(x => x !== v)) } }
 
   return (
     <div className={slim ? 'w-app slim' : 'w-app'}>
@@ -98,7 +110,10 @@ export function Workspace({ section, go, panels, status, meta, run, dark, setDar
         <button type="button" className="w-search" onClick={() => setPalette(true)} aria-label="Search"><span className="w-label">Search</span><kbd>⌘K</kbd></button>
         {SECTIONS.map(s => <a key={s} href={`#${slug(s)}`} className={s === section ? 'on' : ''} aria-current={s === section ? 'page' : undefined} title={s}><Icon name={s} /><span className="w-label">{s}</span></a>)}
         <p className="w-h">Saved views</p>
-        {VIEWS.map((v, i) => <button key={v.name} type="button" className={tour?.view === i ? 'w-view on' : 'w-view'} onClick={() => startTour(i)}>{v.name}<span>{v.steps.length} charts</span></button>)}
+        {views.map((v, i) => <div key={i} className="w-view-row">
+          <button type="button" className={tour?.view === i ? 'w-view on' : 'w-view'} onClick={() => startTour(i)}>{v.name}<span>{v.steps.length} charts</span></button>
+          {v.mine && <button type="button" className="w-x" aria-label={`Delete the view ${v.name}`} title="Delete" onClick={() => deleteView(v)}>×</button>}</div>)}
+        <button type="button" className="w-view w-save" disabled={!panels?.length} onClick={saveView}>+ Save current view<span>{section}, {period}</span></button>
         <div className="w-foot"><button type="button" className="w-btn" onClick={() => setDark(!dark)}>{dark ? 'Light mode' : 'Dark mode'}</button></div>
       </nav>
       <div className="w-main">
@@ -116,9 +131,9 @@ export function Workspace({ section, go, panels, status, meta, run, dark, setDar
           <Sectors run={run} name={meta?.full} />
         </header>
         {tour && step && <div className="w-tour" role="region" aria-label="Saved view">
-          <b>{VIEWS[tour.view].name}</b><span>Step {tour.step + 1} of {VIEWS[tour.view].steps.length}: {panels?.find(p => p.id === step.panel)?.title || step.section}</span>
+          <b>{views[tour.view].name}</b><span>Step {tour.step + 1} of {views[tour.view].steps.length}: {panels?.find(p => p.id === step.panel)?.title || step.section}</span>
           <button type="button" className="w-btn" disabled={tour.step === 0} onClick={() => setTour({ ...tour, step: tour.step - 1 })}>‹ Previous</button>
-          <button type="button" className="w-btn" disabled={tour.step === VIEWS[tour.view].steps.length - 1} onClick={() => setTour({ ...tour, step: tour.step + 1 })}>Next ›</button>
+          <button type="button" className="w-btn" disabled={tour.step === views[tour.view].steps.length - 1} onClick={() => setTour({ ...tour, step: tour.step + 1 })}>Next ›</button>
           <button type="button" className="w-btn" onClick={() => { setTour(null); pickPeriod('Whole backtest') }}>End</button>
         </div>}
         {status && <div className="w-banner">{status}</div>}

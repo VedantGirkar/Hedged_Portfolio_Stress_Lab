@@ -1,5 +1,5 @@
 /* Hedging: the hedge book of the hedged strategy picked at the top, and the option pricer, as on the old Hedging tab. */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Chart, useLook, baseLayout, merge } from '../chart'
 import { useData } from '../api'
 import { OUTCOME } from '../theme'
@@ -172,11 +172,25 @@ function Ladder({ H, period, setPer }: { H: any; period: string; setPer: (p: str
   </>
 }
 
+// the hedged strategy and its unhedged twin, as gain since day a: { dates, hedged, twin, at(d) } (from /performance)
+function useGains(run: string, name: string, twin: string, a: string, b: string) {
+  const { data: P } = useData(`/api/runs/${run}/performance`)
+  return useMemo(() => {
+    if (!P?.nav?.[name] || !P.nav[twin]) return null
+    const i0 = P.dates.findIndex((d: string) => d >= a), i1 = P.dates.findLastIndex((d: string) => d <= b)
+    if (i0 < 0 || i1 < i0) return null
+    const g = (k: string) => P.nav[k].slice(i0, i1 + 1).map((v: number) => v - P.nav[k][i0])
+    const dates = P.dates.slice(i0, i1 + 1), hedged = g(name), un = g(twin), pos = new Map<string, number>(dates.map((d: string, i: number) => [d, i]))
+    return { dates, hedged, twin: un, at: (d: string) => { const i = pos.get(d); return i == null ? null : { hedged: hedged[i], twin: un[i] } } }
+  }, [P, name, twin, a, b])
+}
+
 function BookAnim({ run, name, H, period }: { run: string; name: string; H: any; period: string }) {
   const L = useLook(), T = L.T, LC = layerColor(T)
   const [on, setOn] = useState(false)
   const [a, b] = H.periods[period]
   const { data: F } = useData(on ? `/api/runs/${run}/hedging/${encodeURIComponent(name)}/frames?a=${a}&b=${b}` : null)
+  const G = useGains(run, name, H.twin, a, b)
   const fig = useMemo(() => {
     if (!F || !F.days.length) return null
     const R = F.rows, idx = new Map<string, number[]>()
@@ -198,31 +212,38 @@ function BookAnim({ run, name, H, period }: { run: string; name: string; H: any;
       tr.push({ type: 'scatter', mode: 'lines', x: [d, d], y: [lo, hi], xaxis: 'x2', yaxis: 'y2', showlegend: false, line: { color: T.muted, width: 1, dash: 'dot' }, hoverinfo: 'skip' })
       tr.push({ type: 'scatter', mode: 'markers', x: [d], y: [F.cum.at[d]], xaxis: 'x2', yaxis: 'y2', showlegend: false, marker: { color: T.F, size: 10 }, hoverinfo: 'skip' })
       const value = ii.reduce((s, i) => s + R.value[i], 0)
-      const title = `${shortDate(d)}: ${ii.length} open, book ${k$(value)}, hedge P&L since ${monthYear(a)} ${moneyK(F.cum.at[d] ?? 0)}<br><span style='font-size:12px'>${F.notes[d] || 'no trades'}</span>`
+      const g = G?.at(d)
+      const port = g ? `<br><span style='font-size:12px'>Portfolio since ${monthYear(a)}: hedged ${moneyK(g.hedged)}, unhedged ${moneyK(g.twin)} (hedge adds ${moneyK(g.hedged - g.twin)})</span>` : ''
+      const title = `${shortDate(d)}: ${ii.length} open, book ${k$(value)}, hedge P&L since ${monthYear(a)} ${moneyK(F.cum.at[d] ?? 0)}${port}<br><span style='font-size:12px'>${F.notes[d] || 'no trades'}</span>`
       return { tr, title }
     }
     const f0 = frame(F.days[0])
     const data = [...f0.tr.slice(0, LAYERS.length + 1),
       { type: 'scatter', mode: 'lines', x: F.cum.dates, y: F.cum.y, name: 'Hedge P&L since start of period', xaxis: 'x2', yaxis: 'y2', line: { color: T.F, width: 2 } },
       { type: 'scatter', mode: 'lines', x: F.book.dates, y: F.book.y, name: 'Open book value', xaxis: 'x2', yaxis: 'y2', line: { color: T.up, width: 1.4 } },
-      ...f0.tr.slice(LAYERS.length + 1)]
+      ...f0.tr.slice(LAYERS.length + 1),
+      // static, after the moving traces so their indices stay put
+      ...(G ? [{ type: 'scatter', mode: 'lines', x: G.dates, y: G.hedged, name: `Portfolio, hedged (${name})`, xaxis: 'x2', yaxis: 'y3', line: { color: T.ink, width: 1.6 }, hovertemplate: '%{y:$,.0f}<extra>hedged</extra>' },
+        { type: 'scatter', mode: 'lines', x: G.dates, y: G.twin, name: `Portfolio, unhedged (${H.twin})`, xaxis: 'x2', yaxis: 'y3', line: { color: T.muted, width: 1.4, dash: 'dash' }, hovertemplate: '%{y:$,.0f}<extra>unhedged</extra>' }] : [])]
     const moving = [...Array(LAYERS.length + 1).keys(), LAYERS.length + 3, LAYERS.length + 4]
     const frames = F.days.map((d: string) => { const f = frame(d); return { name: d, data: f.tr, traces: moving, layout: { title: { text: f.title } } } })
     const play = { frame: { duration: F.days.length > 120 ? 140 : 260, redraw: true }, transition: { duration: 0 }, fromcurrent: true, mode: 'immediate' }
-    const layout = { hovermode: 'closest', title: { text: f0.title, x: 0, font: { size: 14 } }, margin: { t: 80, b: 130 }, legend: { y: -0.36, x: 0 },
+    const layout = { hovermode: 'closest', title: { text: f0.title, x: 0, font: { size: 14 } }, margin: { t: G ? 100 : 80, b: 130 }, legend: { y: -0.36, x: 0 },
       xaxis: { domain: [0, 0.52], range: [0.7, 1.15], tickformat: '.0%', title: { text: 'Strike ÷ underlying' } }, yaxis: { range: [0, yTop], title: { text: 'Days to expiry' } },
-      xaxis2: { domain: [0.6, 1], anchor: 'y2' }, yaxis2: { anchor: 'x2', range: [lo * 1.1 - 1, hi * 1.1 + 1], tickprefix: '$' },
+      xaxis2: { domain: [0.6, G ? 0.93 : 1], anchor: 'y2' }, yaxis2: { anchor: 'x2', range: [lo * 1.1 - 1, hi * 1.1 + 1], tickprefix: '$' },
+      // the portfolio is millions against the hedge's thousands: its own axis on the right
+      yaxis3: { anchor: 'x2', overlaying: 'y2', side: 'right', tickprefix: '$', showgrid: false, title: { text: 'Portfolio gain' } },
       shapes: [{ type: 'line', xref: 'x', x0: 1, x1: 1, yref: 'y', y0: 0, y1: yTop, line: { color: T.muted, width: 1, dash: 'dash' } }],
       updatemenus: [{ type: 'buttons', direction: 'left', x: 0, y: -0.2, xanchor: 'left', showactive: false, bgcolor: T.card, bordercolor: T.rule, font: { color: T.ink },
         buttons: [{ label: '▶ Play', method: 'animate', args: [null, play] }, { label: '❚❚ Pause', method: 'animate', args: [[null], { frame: { duration: 0, redraw: false }, mode: 'immediate' }] }] }],
       sliders: [{ x: 0.16, len: 0.84, y: -0.14, currentvalue: { visible: false }, font: { color: T.muted }, bgcolor: T.card, bordercolor: T.rule, tickcolor: T.rule,
         steps: F.days.map((d: string) => ({ method: 'animate', label: monthYear(d), args: [[d], { mode: 'immediate', frame: { duration: 0, redraw: true }, transition: { duration: 0 } }] })) }] }
     return { data, layout, frames }
-  }, [F, T, a])
+  }, [F, T, a, G, name, H.twin])
   return <>
     <div className="tools"><Toggle label={`Play the hedge book (${period.toLowerCase()}, uses the period above)`} on={on} set={setOn} />{on && !F && <span className="count">Loading frames…</span>}</div>
     {on && fig && <><Chart height={600} data={fig.data} layout={fig.layout} frames={fig.frames} playMs={F.days.length > 120 ? 140 : 260} />
-      <p className="note">{F.days.length} frames ({F.days.length <= 260 && period !== 'Whole backtest' ? 'one per day' : 'the last trading day of each week'}). Puts more than 10% in the money (110%) are sold and bought again lower, which is why bubbles vanish there. The text under the date lists what traded since the previous frame.</p></>}
+      <p className="note">{F.days.length} frames ({F.days.length <= 260 && period !== 'Whole backtest' ? 'one per day' : 'the last trading day of each week'}). Puts more than 10% in the money (110%) are sold and bought again lower, which is why bubbles vanish there. The text under the date lists what traded since the previous frame. The right chart also shows the whole portfolio’s gain since the start of the period, with the hedge and without it ({H.twin}).</p></>}
   </>
 }
 
@@ -262,15 +283,59 @@ function Greeks({ H }: { H: any }) {
   return <Chart height={620} time data={data} layout={merge(baseLayout(L, 620), lay)} />
 }
 
+const posKey = (r: any) => `${r.layer}|${r.ticker}|${r.strike}|${r.short}|${r.expiry}`
+const STEPS: Record<string, number> = { 'Every day': 1, 'Every week': 5, 'Every month': 21 }
+
 function OpenDay({ run, name, H, d, setDay }: { run: string; name: string; H: any; d: string; setDay: (d: string) => void }) {
   const L = useLook(), T = L.T, LC = layerColor(T)
-  const { data: B } = useData(`/api/runs/${run}/hedging/${encodeURIComponent(name)}/book?d=${d}`)
+  const { data: got } = useData(`/api/runs/${run}/hedging/${encodeURIComponent(name)}/book?d=${d}`)
   const opts = [...H.book_days].reverse()
+  // keep the last book on screen while the next loads, and the one before it for what changed
+  const [view, setView] = useState<{ d: string; B: any; prev?: { d: string; B: any } } | null>(null)
+  useEffect(() => { if (got) setView(v => (v?.d === d ? v : { d, B: got, prev: v ? { d: v.d, B: v.B } : undefined })) }, [got, d])
+  const B = view?.B
+  const [playing, setPlaying] = useState(false), [step, setStep] = useState('Every week')
+  const i = H.book_days.indexOf(d), last = H.book_days.length - 1
+  useEffect(() => { // next frame once this day's book is on screen
+    if (!playing || view?.d !== d) return
+    if (i >= last) { setPlaying(false); return }
+    const t = setTimeout(() => setDay(H.book_days[Math.min(i + STEPS[step], last)]), 900)
+    return () => clearTimeout(t)
+  }, [playing, view, d, i, last, step, H.book_days, setDay])
+  const play = () => { if (!playing && i >= last) setDay(H.book_days[Math.max(0, last - 252)]); setPlaying(!playing) } // at the end: replay the last year
+  const before = new Map<string, any>((view?.prev?.B.open || []).map((r: any) => [posKey(r), r]))
+  const now = new Set((B?.open || []).map(posKey))
+  const closed = view?.prev ? view.prev.B.open.filter((r: any) => !now.has(posKey(r))) : []
+  const change = (r: any) => {
+    if (!view?.prev) return ''
+    const o = before.get(posKey(r))
+    if (!o) return <b className="up">Bought</b>
+    const dc = Math.round(r.contracts - o.contracts)
+    return dc ? <b className={dc > 0 ? 'up' : 'down'}>{dc > 0 ? `+${dc}` : `−${-dc}`} contracts</b> : ''
+  }
+  const G = useGains(run, name, H.twin, H.book_days[0], H.book_days[last])
+  const g = G?.at(d)
   return <>
-    <div className="tools"><Pick label="Date" value={d} options={opts} onChange={setDay} fmt={shortDate} /></div>
+    <div className="tools">
+      <Pick label="Date" value={d} options={opts} onChange={v => { setPlaying(false); setDay(v) }} fmt={shortDate} />
+      <Pick label="Step" value={step} options={Object.keys(STEPS)} onChange={setStep} />
+      <button type="button" className="d-btn" onClick={play} aria-pressed={playing}>{playing ? '❚❚ Pause' : '▶ Play'}</button>
+      {view && view.d !== d && <span className="count">Loading {shortDate(d)}…</span>}
+    </div>
+    {g && <div className="stats">
+      <div>Portfolio gain to {shortDate(d)}, hedged<b>{k$(g.hedged)}</b></div>
+      <div>Without the hedge ({H.twin})<b>{k$(g.twin)}</b></div>
+      <div>What the hedge adds<b className={g.hedged - g.twin >= 0 ? 'up' : 'down'}>{moneyK(g.hedged - g.twin)}</b></div>
+    </div>}
+    {G && <Chart height={200} data={[
+      { type: 'scatter', mode: 'lines', x: G.dates, y: G.hedged, name: 'Hedged', line: { color: T.F, width: 2 }, hovertemplate: '%{y:$,.0f}<extra>hedged</extra>' },
+      { type: 'scatter', mode: 'lines', x: G.dates, y: G.twin, name: 'Unhedged', line: { color: T.muted, width: 1.4, dash: 'dash' }, hovertemplate: '%{y:$,.0f}<extra>unhedged</extra>' }]}
+      layout={{ margin: { t: 10 }, yaxis: { tickprefix: '$', title: { text: 'Gain since start' } }, shapes: [{ type: 'line', xref: 'x', x0: d, x1: d, yref: 'paper', y0: 0, y1: 1, line: { color: T.ink, width: 1, dash: 'dot' } }] }} />}
     {B && <>
-      <Table head={['Layer', 'Ticker', 'Contracts', 'Strike', 'Short strike', 'Expiry', 'Spot', 'Vol', 'Value', 'Delta $', 'Vega / pt', 'Theta / day']} num={[2, 3, 4, 6, 7, 8, 9, 10, 11]}
-        rows={B.open.map((r: any) => [r.layer, r.ticker, Math.round(r.contracts), fixed(r.strike), r.short == null ? '' : fixed(r.short), r.expiry, fixed(r.spot), pct(r.vol, false), money(r.value), money(r.delta), money(r.vega), money(r.theta)])} />
+      {view?.prev && <p className="note">Since {shortDate(view.prev.d)}: {B.open.filter((r: any) => !before.has(posKey(r))).length} bought, {closed.length} sold or expired.</p>}
+      <Table head={['Change', 'Layer', 'Ticker', 'Contracts', 'Strike', 'Short strike', 'Expiry', 'Spot', 'Vol', 'Value', 'Delta $', 'Vega / pt', 'Theta / day']} num={[3, 4, 5, 7, 8, 9, 10, 11, 12]}
+        rows={B.open.map((r: any) => [change(r), r.layer, r.ticker, Math.round(r.contracts), fixed(r.strike), r.short == null ? '' : fixed(r.short), r.expiry, fixed(r.spot), pct(r.vol, false), money(r.value), money(r.delta), money(r.vega), money(r.theta)])} />
+      {closed.length > 0 && <Table head={[]} num={[3, 4]} rows={closed.map((r: any) => [<b className="down">Sold or expired</b>, r.layer, r.ticker, Math.round(r.contracts), fixed(r.strike), r.expiry])} />}
       <div className="split">
         <div>
           <h3 className="sub">If every underlying moved at once</h3>
@@ -278,7 +343,7 @@ function OpenDay({ run, name, H, d, setDay }: { run: string; name: string; H: an
             text: B.grid.z.map((r: number[]) => r.map(v => k$(v))), texttemplate: '%{text}', textfont: { family: L.mono, size: 11, color: T.ink }, xgap: 2, ygap: 2,
             hovertemplate: 'spot %{x}, vol %{y}: %{text}<extra></extra>' }]}
             layout={{ hovermode: 'closest', xaxis: { title: { text: 'Move in every underlying' }, showgrid: false, type: 'category' }, yaxis: { title: { text: 'Vol shift' }, showgrid: false, type: 'category' } }} />
-          <p className="note">Change in the hedge book’s value on {shortDate(d)} if every underlying moved at once, with the same days to expiry. Shocks are instant: no time decay.</p>
+          <p className="note">Change in the hedge book’s value on {shortDate(view?.d || d)} if every underlying moved at once, with the same days to expiry. Shocks are instant: no time decay.</p>
         </div>
         <div>
           <h3 className="sub">Payoff at expiry</h3>
@@ -286,7 +351,7 @@ function OpenDay({ run, name, H, d, setDay }: { run: string; name: string; H: an
             { type: 'scatter', mode: 'lines', x: B.payoff.x, y: B.payoff.x.map((_: number, i: number) => Object.values(B.payoff.layers).reduce((s: number, a: any) => s + a[i], 0)), name: 'All open positions', line: { color: T.F, width: 2.6 }, hovertemplate: '%{x:+.0%}  $%{y:,.0f}<extra>all</extra>' }]}
             layout={{ hovermode: 'closest', xaxis: { tickformat: '+.0%', title: { text: 'Move in every underlying by expiry' } }, yaxis: { tickprefix: '$', title: { text: 'Payoff − value today' } },
               shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: 0, y1: 0, line: { color: T.muted, dash: 'dot', width: 1 } }] }} />
-          <p className="note">What the positions open on {shortDate(d)} pay at their own expiry, minus their model value that day. Spreads stop paying below their short strike.</p>
+          <p className="note">What the positions open on {shortDate(view?.d || d)} pay at their own expiry, minus their model value that day. Spreads stop paying below their short strike.</p>
         </div>
       </div>
     </>}
