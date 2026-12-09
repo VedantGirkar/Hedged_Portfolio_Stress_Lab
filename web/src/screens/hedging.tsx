@@ -180,7 +180,7 @@ function useGains(run: string, name: string, twin: string, a: string, b: string)
     const i0 = P.dates.findIndex((d: string) => d >= a), i1 = P.dates.findLastIndex((d: string) => d <= b)
     if (i0 < 0 || i1 < i0) return null
     const g = (k: string) => P.nav[k].slice(i0, i1 + 1).map((v: number) => v - P.nav[k][i0])
-    const dates = P.dates.slice(i0, i1 + 1), hedged = g(name), un = g(twin), pos = new Map(dates.map((d: string, i: number) => [d, i]))
+    const dates = P.dates.slice(i0, i1 + 1), hedged = g(name), un = g(twin), pos = new Map<string, number>(dates.map((d: string, i: number) => [d, i]))
     return { dates, hedged, twin: un, at: (d: string) => { const i = pos.get(d); return i == null ? null : { hedged: hedged[i], twin: un[i] } } }
   }, [P, name, twin, a, b])
 }
