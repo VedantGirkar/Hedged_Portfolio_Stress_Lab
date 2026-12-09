@@ -5,7 +5,8 @@ import { setTimeRange } from '../chart'
 import { SECTIONS, slug, type Section } from '../sections'
 import type { Panel } from '../parts'
 import { Palette } from '../desk/Desk'
-import { shortDate } from '../fmt'
+import { fixed, pct, shortDate } from '../fmt'
+import { useData } from '../api'
 import './workspace.css'
 
 const ICON: Record<string, string> = {
@@ -111,6 +112,7 @@ export function Workspace({ section, go, panels, status, meta, dark, setDark }: 
             </div>
             {meta && <span className="w-meta">Backtest {shortDate(meta.start)} – {shortDate(meta.end)}</span>}
           </div>
+          <Sectors />
         </header>
         {tour && step && <div className="w-tour" role="region" aria-label="Saved view">
           <b>{VIEWS[tour.view].name}</b><span>Step {tour.step + 1} of {VIEWS[tour.view].steps.length}: {panels?.find(p => p.id === step.panel)?.title || step.section}</span>
@@ -137,6 +139,24 @@ export function Workspace({ section, go, panels, status, meta, dark, setDark }: 
         </section>
       </div>}
       {palette && <Palette panels={panels || []} go={go} close={() => setPalette(false)} />}
+    </div>
+  )
+}
+
+// the header strip: last close of SPY and VIX, and each sector's change on the day (sector SPDR ETFs), best first
+function Sectors() {
+  const { data: m } = useData<any>('/api/market/today')
+  if (!m) return null
+  const tone = (c: number) => ({ background: `color-mix(in srgb, var(${c < 0 ? '--down' : '--up'}) ${Math.round(8 + Math.min(Math.abs(c) / 0.012, 1) * 30)}%, var(--card))` })
+  return (
+    <div className="w-sectors" role="region" aria-label={`Sector moves on ${shortDate(m.date)}`}>
+      <p className="w-mkt">
+        <span>S&amp;P 500 <b>{fixed(m.spy)}</b> <span className={m.spy_change < 0 ? 'down' : 'up'}>{pct(m.spy_change, true, 2)}</span></span>
+        <span>VIX <b>{fixed(m.vix)}</b> <span className={m.vix_change > 0 ? 'down' : 'up'}>{pct(m.vix_change, true, 2)}</span></span>
+        <span className="w-meta">Close {shortDate(m.date)}</span>
+      </p>
+      <ul className="w-strip">{m.sectors.map((x: any) => <li key={x.name} style={tone(x.change)}>
+        <span>{x.name}</span><b className={x.change < 0 ? 'down' : 'up'}>{pct(x.change, true, 2)}</b></li>)}</ul>
     </div>
   )
 }

@@ -727,6 +727,18 @@ def market():
     return out
 
 
+@app.get("/api/market/today")
+def market_today():
+    """Last close and change on the day before it: SPY, VIX and the 11 sector ETFs (Workspace header)."""
+    def last(ticker):
+        s = data.load_prices(ticker)["adj_close"].dropna()
+        return s.index[-1], float(s.iloc[-1]), float(s.iloc[-1] / s.iloc[-2] - 1)
+    d, spy, spy_ch = last("SPY")
+    _, vix, vix_ch = last("^VIX")
+    sectors = sorted(({"name": n, "change": last(t)[2]} for n, t in hedging.SECTOR_ETF.items()), key=lambda x: -x["change"])
+    return {"date": f"{d:%Y-%m-%d}", "spy": spy, "spy_change": spy_ch, "vix": vix, "vix_change": vix_ch, "sectors": sectors}
+
+
 @app.get("/api/market/{ticker}")
 def market_ticker(ticker: str):
     if ticker not in views.cached_tickers():

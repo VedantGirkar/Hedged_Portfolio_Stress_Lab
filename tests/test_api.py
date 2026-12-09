@@ -31,3 +31,13 @@ def test_unknown_settings_are_rejected():
         api.start_run(api.RunIn(port={"not_a_setting": 1}))
     with pytest.raises(api.HTTPException):
         api.start_run(api.RunIn(start="1999-01-01"))
+
+
+def test_market_today_names_sectors_and_sorts_by_change(monkeypatch):
+    days = api.pd.to_datetime(["2026-12-08", "2026-12-09"])
+    up = {"XLK": 1.02, "XLP": 0.99}  # every other ticker flat
+    monkeypatch.setattr(api.data, "load_prices", lambda t: api.pd.DataFrame({"adj_close": [100.0, 100 * up.get(t, 1.0)]}, index=days))
+    r = api.market_today()
+    assert r["date"] == "2026-12-09" and len(r["sectors"]) == 11
+    assert r["sectors"][0]["name"] == "Information Technology" and r["sectors"][-1]["name"] == "Consumer Staples"
+    assert abs(r["sectors"][0]["change"] - 0.02) < 1e-12
