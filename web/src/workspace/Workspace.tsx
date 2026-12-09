@@ -157,10 +157,12 @@ function Sectors({ run, name }: { run?: string; name?: string }) {
         <span>VIX <b>{fixed(m.vix)}</b> <span className={m.vix_change > 0 ? 'down' : 'up'}>{pct(m.vix_change, true, 2)}</span></span>
         <span className="w-meta">Close {shortDate(m.date)}</span>
       </p>
-      <ul className="w-strip">{m.sectors.map((x: any) => <li key={x.name} style={tone(x.change)}>
-        <p><span>{x.name}</span><b className={x.change < 0 ? 'down' : 'up'}>{pct(x.change, true, 2)}</b></p>
-        {x.holdings?.length > 0 && <p className="w-held">{x.holdings.map((h: any) =>
-          <span key={h.ticker}>{h.ticker} <b className={h.change < 0 ? 'down' : 'up'}>{pct(h.change, true, 2)}</b></span>)}</p>}</li>)}</ul>
+      {/* a ticker: the sectors twice in a row, scrolled left by one copy's width on a loop (paused on hover) */}
+      <div className="w-strip"><ul style={{ animationDuration: `${m.sectors.length * 6}s` }}>{[0, 1].map(copy => m.sectors.map((x: any) =>
+        <li key={`${copy}-${x.name}`} style={tone(x.change)} aria-hidden={copy === 1 || undefined}>
+          <p><span>{x.name}</span><b className={x.change < 0 ? 'down' : 'up'}>{pct(x.change, true, 2)}</b></p>
+          {x.holdings?.length > 0 && <p className="w-held">{x.holdings.map((h: any) =>
+            <span key={h.ticker}>{h.ticker} <b className={h.change < 0 ? 'down' : 'up'}>{pct(h.change, true, 2)}</b></span>)}</p>}</li>))}</ul></div>
     </div>
   )
 }
